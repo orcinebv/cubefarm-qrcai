@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { Request, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { browserProblem, playwrightMcp } from './browser.ts';
-import { HOME_DIR } from './config.ts';
+import { DEMO, HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
@@ -68,8 +68,20 @@ export function setOfficeUrl(url: string) {
 interface Route {
   hook(body: Record<string, unknown>): Record<string, unknown>;
   office?: OfficeTools;
+  /** This session may use the Stitch proxy (handleStitchMcp): never a Box, which has no path back to this key. */
+  stitch?: boolean;
 }
 const routes = new Map<string, Route>();
+
+/** <SWARM_HOME>/secrets.json's stitchApiKey, read fresh each call (it's a small file, and the key can change). */
+function stitchApiKey(): string {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(HOME_DIR, DEMO ? 'demo-secrets.json' : 'secrets.json'), 'utf8')) as Record<string, unknown>;
+    return typeof s.stitchApiKey === 'string' ? s.stitchApiKey : '';
+  } catch {
+    return '';
+  }
+}
 
 /** A hook, status line or notify call from a CLI (POST /api/hooks/:token). The answer is the hook's output. */
 export function handleHook(token: string, body: unknown): Record<string, unknown> {
@@ -98,6 +110,36 @@ export async function handleMcp(token: string, req: Request, res: Response) {
   });
   await server.connect(transport);
   await transport.handleRequest(req, res, req.body);
+}
+
+/**
+ * An agent's Stitch MCP calls (POST /api/mcp/stitch/:token): forwarded to Stitch with the manager's key attached
+ * here, so the key itself never reaches an agent's session files or environment (unlike playwright and office,
+ * Stitch is a real third-party credential, kept in secrets.json alone).
+ */
+export async function handleStitchMcp(token: string, req: Request, res: Response) {
+  if (!routes.get(token)?.stitch) {
+    res.status(404).json({ jsonrpc: '2.0', error: { code: -32001, message: 'This session has ended.' }, id: null });
+    return;
+  }
+  const key = stitchApiKey();
+  if (!key) {
+    res.status(502).json({ jsonrpc: '2.0', error: { code: -32002, message: 'Stitch is not configured on this office.' }, id: null });
+    return;
+  }
+  try {
+    const upstream = await fetch('https://stitch.googleapis.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: String(req.headers.accept ?? 'application/json, text/event-stream'), 'X-Goog-Api-Key': key },
+      body: JSON.stringify(req.body),
+    });
+    res.status(upstream.status);
+    const contentType = upstream.headers.get('content-type');
+    if (contentType) res.set('content-type', contentType);
+    res.send(await upstream.text());
+  } catch (err) {
+    res.status(502).json({ jsonrpc: '2.0', error: { code: -32003, message: `Could not reach Stitch: ${(err as Error).message}` }, id: null });
+  }
 }
 
 // ---------- helper scripts ----------
@@ -233,7 +275,7 @@ const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 function wire(l: LiveCli, office?: OfficeTools) {
   const p = l.proc!;
   lives.set(l.term, l);
-  routes.set(l.token, { hook: (b) => (l.session ? l.session.hook(b) : idleHook(l, b)), office });
+  routes.set(l.token, { hook: (b) => (l.session ? l.session.hook(b) : idleHook(l, b)), office, stitch: !l.box });
   l.term.bind({ write: (d) => quietly(() => p.write(d)), resize: (c, r) => quietly(() => p.resize(c, r)) });
   p.onData((data) => {
     if (lives.get(l.term) === l) l.term.write(data);
@@ -848,6 +890,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     const servers: Record<string, unknown> = {};
     if (browser) servers.playwright = browser;
     if (opts.office && !box) servers.office = { type: 'http', url: `${officeUrl}/api/mcp/${token}` };
+    if (!box && stitchApiKey()) servers.stitch = { type: 'http', url: `${officeUrl}/api/mcp/stitch/${token}` };
     files = { settings: p.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? p.join(dir, 'mcp.json') : null, system: p.join(dir, 'instructions.md') };
     put(files.settings, JSON.stringify(settings, null, 2));
     if (files.mcp) put(files.mcp, JSON.stringify({ mcpServers: servers }, null, 2));
