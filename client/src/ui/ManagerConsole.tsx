@@ -141,6 +141,13 @@ function FloorRow({ repo, all }: { repo: RepoView; all: RepoView[] }) {
         </label>
         <span className="spacer" />
         <button
+          className="btn btn-small btn-bad"
+          title="Turn off auto-assign and stop every busy agent on this floor right now"
+          onClick={() => void attempt(() => api.pauseFloor(repo.id))}
+        >
+          ⏸ Pause floor
+        </button>
+        <button
           className="btn btn-small btn-ghost"
           onClick={() => {
             void confirmDialog({

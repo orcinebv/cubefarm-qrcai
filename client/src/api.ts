@@ -86,6 +86,8 @@ export const api = {
   /** The app viewer's heartbeat: which PR preview it has on screen (repoId null: none). Quiet on errors. */
   watchPreview: (viewer: string, repoId: string | null, pr: number | null) => call('POST', '/api/previews/watch', { viewer, repoId, pr }, false),
   previewSync: (repoId: string, pr: number | null) => call<{ url: string }>('POST', `${r(repoId)}/preview/sync`, { pr }),
+  /** Auto-assign off, and every busy agent on this floor stopped right now (not just left to finish). */
+  pauseFloor: (repoId: string) => call<RepoView>('POST', `${r(repoId)}/pause`),
   disconnectRepo: (repoId: string) => call('DELETE', r(repoId)),
   syncRepo: (repoId: string) => call('POST', `${r(repoId)}/sync`),
   syncFolder: (repoId: string) => call<{ folderSync: string | null }>('POST', `${r(repoId)}/sync-folder`),

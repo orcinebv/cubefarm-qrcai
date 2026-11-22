@@ -1559,6 +1559,18 @@ export class Swarm {
     return this.repoView(repo);
   }
 
+  /** The manager's "Pause floor": auto-assign off, and every busy agent here stopped right now, not just drained. */
+  pauseFloor(id: string) {
+    const repo = this.repo(id);
+    repo.autoAssign = false;
+    const busy = this.state.agents.filter((a) => a.repoId === id && BUSY.includes(a.status));
+    for (const a of busy) this.stopAgent(a.id);
+    this.save();
+    this.emitRepo(repo);
+    this.toast('success', `⏸ Paused ${repo.fullName}: auto-assign off${busy.length ? `, ${busy.length} agent${busy.length === 1 ? '' : 's'} stopped` : ''}.`);
+    return this.repoView(repo);
+  }
+
   // ---------- auto-merge ----------
 
   /**
