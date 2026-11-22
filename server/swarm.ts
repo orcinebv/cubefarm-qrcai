@@ -11,7 +11,7 @@ import { boxLinkedDir } from './boxScripts.ts';
 import { CloudError } from './box.ts';
 import { Cloud, officeId, redact } from './cloud.ts';
 import type { PrDetails } from './github.ts';
-import { defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from './config.ts';
+import { defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, JIRA_POLL_INTERVAL_MS, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from './config.ts';
 import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type OfficeTools, type TeamNow } from './ceo.ts';
 import { afterClose, ASK_AGAIN_MS, closedWhy, closuresHeld, forgettable, issueOpen, nameList, pullNow, stillOpen, stoppedMessage, toAsk, toHold, type Closure, type FloorState, type KnownPull, type LearnedPull } from './closeCleanup.ts';
 import { depsPromptLine, type DepsOutcome } from './deps.ts';
@@ -51,6 +51,7 @@ import { Ticker } from './ticker.ts';
 import { Outbox } from './outbox.ts';
 import { DEFAULT_LISTEN, DEFAULT_VOICE, listenSettings, speaks, Voice, voiceSettings } from './voice.ts';
 import { Notifier } from './notifier.ts';
+import { githubIssueBody, JiraSync } from './jiraSync.ts';
 import { clip, plainText, stuckAgents } from './notify.ts';
 import { DEFAULT_NOTIFY, notifySettings, officeUrl } from '../shared/notify.ts';
 import { cloudSettings, DEFAULT_CLOUD } from '../shared/cloud.ts';
@@ -600,6 +601,8 @@ export class Swarm {
   private readonly envSecrets = envSecrets(process.env);
   /** Notifications to the manager's devices and chat apps (docs/pocket.md). The demo's only log what they'd send. */
   readonly notifier: Notifier;
+  /** Files GitHub issues for Jira tasks on a mapped project (secrets.json's jiraProjectFloors). Polled, not pushed. */
+  private readonly jiraSync: JiraSync;
   /** Settings → Cloud agents: the Upstash account and what cloud agents sign in with (docs/cloud.md). The demo's is fake. */
   readonly cloud: Cloud;
   /** Cloud agents' machines: an Upstash Box each. */
@@ -640,6 +643,11 @@ export class Swarm {
       settings: () => this.state.settings.notify,
       broadcast: (note) => this.broadcast({ type: 'notify', note }),
       channelsChanged: (notifyChannels) => this.broadcast({ type: 'notifyChannels', notifyChannels }),
+      log: (line) => console.warn(line),
+    });
+    this.jiraSync = new JiraSync({
+      secretsFile: path.join(HOME_DIR, backend.demo ? 'demo-secrets.json' : 'secrets.json'),
+      stateFile: path.join(HOME_DIR, backend.demo ? 'demo-jira-synced.json' : 'jira-synced.json'),
       log: (line) => console.warn(line),
     });
     this.cloud = new Cloud({
@@ -891,6 +899,8 @@ export class Swarm {
     void this.sweepMachines();
     setInterval(() => this.greet(), 60_000);
     setTimeout(() => this.greet(), 5000);
+    setInterval(() => void this.pollJira(), JIRA_POLL_INTERVAL_MS);
+    setTimeout(() => void this.pollJira(), 10_000);
     setInterval(() => this.emitOps(), OPS_TICK_MS); // the clock moves the numbers too: the last hour, today, errors turning into alarms
     setInterval(() => this.notifyStuck(), 60_000);
     setInterval(() => this.watchdogTick(), WATCHDOG_MS);
@@ -1916,6 +1926,25 @@ export class Swarm {
     if (assignTo) await this.assign(assignTo, number);
     else setTimeout(() => this.schedule(), 200);
     return number;
+  }
+
+  /** secrets.json's jiraProjectFloors: file any open Jira issue not seen before as a GitHub issue on its floor. */
+  private async pollJira() {
+    const groups = await this.jiraSync.pending().catch((err) => {
+      console.warn('Jira poll failed', err);
+      return [];
+    });
+    for (const { repoId, issues } of groups) {
+      if (!this.state.repos.some((r) => r.id === repoId)) continue; // the floor was removed since it was mapped
+      for (const issue of issues) {
+        try {
+          await this.createIssue(repoId, issue.summary, githubIssueBody(issue));
+          await this.jiraSync.markSynced(issue.key);
+        } catch (err) {
+          console.warn(`could not file Jira ${issue.key} on ${repoId}`, err);
+        }
+      }
+    }
   }
 
   async mergePull(repoId: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'squash') {

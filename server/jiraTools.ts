@@ -23,14 +23,16 @@ function toAdf(text: string): object {
   return { type: 'doc', version: 1, content: text.split('\n').map((line) => ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })) };
 }
 
-function fromAdf(doc: unknown): string {
+/** Also used by jiraSync.ts to read a Jira issue's description back out as plain text. */
+export function fromAdf(doc: unknown): string {
   const walk = (n: AdfText): string => (n.type === 'text' ? (n.text ?? '') : (n.content ?? []).map(walk).join(n.type === 'paragraph' ? '' : ''));
   if (!doc || typeof doc !== 'object') return '';
   const root = doc as AdfText;
   return (root.content ?? []).map(walk).join('\n');
 }
 
-async function jiraFetch(creds: JiraCreds, path: string, init: { method?: string; body?: unknown } = {}): Promise<unknown> {
+/** Also used by jiraSync.ts to poll a project's issues. */
+export async function jiraFetch(creds: JiraCreds, path: string, init: { method?: string; body?: unknown } = {}): Promise<unknown> {
   const auth = Buffer.from(`${creds.email}:${creds.apiToken}`).toString('base64');
   const res = await fetch(`${creds.baseUrl}/rest/api/3${path}`, {
     method: init.method ?? 'GET',
