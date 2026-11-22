@@ -10,7 +10,7 @@ import { DAY_PARTS } from '../shared/speech.ts';
 import { DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
 import { MACHINES_DIR } from './workspace.ts';
 import { realBackend } from './backend.ts';
-import { handleHook, handleMcp, handleStitchMcp, setOfficeUrl } from './cliRunner.ts';
+import { handleHook, handleJiraMcp, handleMcp, handleStitchMcp, setOfficeUrl } from './cliRunner.ts';
 import { createDemoBackend } from './demo.ts';
 import { parseRange } from './journal.ts';
 import { underLauncher } from './officeUpdate.ts';
@@ -41,6 +41,9 @@ app.all('/api/mcp/:token', (_req, res) => void res.status(405).set('Allow', 'POS
 // Stitch, proxied: the manager's key is attached in handleStitchMcp, never in the agent's own mcp.json or environment.
 app.post('/api/mcp/stitch/:token', express.json({ limit: '4mb' }), (req, res, next) => void handleStitchMcp(String(req.params.token), req, res).catch(next));
 app.all('/api/mcp/stitch/:token', (_req, res) => void res.status(405).set('Allow', 'POST').end());
+// Jira, custom tools: credentials are attached server-side in jiraTools.ts, never in the agent's own mcp.json or environment.
+app.post('/api/mcp/jira/:token', express.json({ limit: '4mb' }), (req, res, next) => void handleJiraMcp(String(req.params.token), req, res).catch(next));
+app.all('/api/mcp/jira/:token', (_req, res) => void res.status(405).set('Allow', 'POST').end());
 app.use(express.json({ limit: '1mb' }));
 
 type Handler = (req: Request, res: Response) => Promise<unknown> | unknown;

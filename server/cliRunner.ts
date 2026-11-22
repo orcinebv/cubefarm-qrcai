@@ -28,6 +28,7 @@ import {
   type SessionResult,
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
+import { createJiraTools, type JiraCreds } from './jiraTools.ts';
 import type { AgentTerminal } from './terminal.ts';
 import type { AgentCli } from '../shared/types.ts';
 
@@ -68,20 +69,37 @@ export function setOfficeUrl(url: string) {
 interface Route {
   hook(body: Record<string, unknown>): Record<string, unknown>;
   office?: OfficeTools;
-  /** This session may use the Stitch proxy (handleStitchMcp): never a Box, which has no path back to this key. */
+  /** This session may use the Stitch proxy (handleStitchMcp) and the Jira tools (handleJiraMcp): never a Box, which has no path back to these keys. */
   stitch?: boolean;
+  jira?: boolean;
 }
 const routes = new Map<string, Route>();
 
-/** <SWARM_HOME>/secrets.json's stitchApiKey, read fresh each call (it's a small file, and the key can change). */
-function stitchApiKey(): string {
+function secrets(): Record<string, unknown> {
   try {
-    const s = JSON.parse(fs.readFileSync(path.join(HOME_DIR, DEMO ? 'demo-secrets.json' : 'secrets.json'), 'utf8')) as Record<string, unknown>;
-    return typeof s.stitchApiKey === 'string' ? s.stitchApiKey : '';
+    return JSON.parse(fs.readFileSync(path.join(HOME_DIR, DEMO ? 'demo-secrets.json' : 'secrets.json'), 'utf8')) as Record<string, unknown>;
   } catch {
-    return '';
+    return {};
   }
 }
+
+/** <SWARM_HOME>/secrets.json's stitchApiKey, read fresh each call (it's a small file, and the key can change). */
+function stitchApiKey(): string {
+  const key = secrets().stitchApiKey;
+  return typeof key === 'string' ? key : '';
+}
+
+/** <SWARM_HOME>/secrets.json's Jira credentials, read fresh each call (it's a small file, and they can change). */
+function jiraCreds(): JiraCreds | null {
+  const s = secrets();
+  const baseUrl = s.jiraBaseUrl;
+  const email = s.jiraEmail;
+  const apiToken = s.jiraApiToken;
+  if (typeof baseUrl !== 'string' || !baseUrl || typeof email !== 'string' || !email || typeof apiToken !== 'string' || !apiToken) return null;
+  return { baseUrl: baseUrl.replace(/\/+$/, ''), email, apiToken };
+}
+
+const jiraTools = createJiraTools(jiraCreds);
 
 /** A hook, status line or notify call from a CLI (POST /api/hooks/:token). The answer is the hook's output. */
 export function handleHook(token: string, body: unknown): Record<string, unknown> {
@@ -140,6 +158,30 @@ export async function handleStitchMcp(token: string, req: Request, res: Response
   } catch (err) {
     res.status(502).json({ jsonrpc: '2.0', error: { code: -32003, message: `Could not reach Stitch: ${(err as Error).message}` }, id: null });
   }
+}
+
+/**
+ * An agent's Jira MCP calls (POST /api/mcp/jira/:token): served by jiraTools.ts's own tools (a fresh instance per
+ * request, same as the office tools), which talk to Jira with the manager's credentials attached there, so they
+ * never reach an agent's session files or environment.
+ */
+export async function handleJiraMcp(token: string, req: Request, res: Response) {
+  if (!routes.get(token)?.jira) {
+    res.status(404).json({ jsonrpc: '2.0', error: { code: -32001, message: 'This session has ended.' }, id: null });
+    return;
+  }
+  if (!jiraCreds()) {
+    res.status(502).json({ jsonrpc: '2.0', error: { code: -32002, message: 'Jira is not configured on this office.' }, id: null });
+    return;
+  }
+  const server = jiraTools.serve();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on('close', () => {
+    void transport.close();
+    void server.close();
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
 }
 
 // ---------- helper scripts ----------
@@ -275,7 +317,7 @@ const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 function wire(l: LiveCli, office?: OfficeTools) {
   const p = l.proc!;
   lives.set(l.term, l);
-  routes.set(l.token, { hook: (b) => (l.session ? l.session.hook(b) : idleHook(l, b)), office, stitch: !l.box });
+  routes.set(l.token, { hook: (b) => (l.session ? l.session.hook(b) : idleHook(l, b)), office, stitch: !l.box, jira: !l.box });
   l.term.bind({ write: (d) => quietly(() => p.write(d)), resize: (c, r) => quietly(() => p.resize(c, r)) });
   p.onData((data) => {
     if (lives.get(l.term) === l) l.term.write(data);
@@ -891,6 +933,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     if (browser) servers.playwright = browser;
     if (opts.office && !box) servers.office = { type: 'http', url: `${officeUrl}/api/mcp/${token}` };
     if (!box && stitchApiKey()) servers.stitch = { type: 'http', url: `${officeUrl}/api/mcp/stitch/${token}` };
+    if (!box && jiraCreds()) servers.jira = { type: 'http', url: `${officeUrl}/api/mcp/jira/${token}` };
     files = { settings: p.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? p.join(dir, 'mcp.json') : null, system: p.join(dir, 'instructions.md') };
     put(files.settings, JSON.stringify(settings, null, 2));
     if (files.mcp) put(files.mcp, JSON.stringify({ mcpServers: servers }, null, 2));
