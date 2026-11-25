@@ -11,8 +11,8 @@ import { boxLinkedDir } from './boxScripts.ts';
 import { CloudError } from './box.ts';
 import { Cloud, officeId, redact } from './cloud.ts';
 import type { PrDetails } from './github.ts';
-import { defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, JIRA_POLL_INTERVAL_MS, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from './config.ts';
-import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type OfficeTools, type TeamNow } from './ceo.ts';
+import { defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from './config.ts';
+import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type IssueId, type OfficeTools, type TeamNow } from './ceo.ts';
 import { afterClose, ASK_AGAIN_MS, closedWhy, closuresHeld, forgettable, issueOpen, nameList, pullNow, stillOpen, stoppedMessage, toAsk, toHold, type Closure, type FloorState, type KnownPull, type LearnedPull } from './closeCleanup.ts';
 import { depsPromptLine, type DepsOutcome } from './deps.ts';
 import { setUpDesk } from './deskSetup.ts';
@@ -21,6 +21,9 @@ import { fixGoesTo, pickTester, PREP_HOLD_MS, prepFailure, prepHeld, type PrepSt
 import { HttpError } from './httpError.ts';
 import { IssueAges } from './issueAges.ts';
 import { issuesResolvedBy, issueTaken } from './issueClaims.ts';
+import { issueNumberOf, linkPull, parseTrackerConfig, trackerFor, type IssueTracker } from './issueTracker.ts';
+import { jiraSiteUrl, jiraViewOf } from './jiraTracker.ts';
+import { mergeSecrets, readSecrets } from './secrets.ts';
 import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeStep } from './mergeGate.ts';
 import { orphanedQa } from './qaOrphans.ts';
 import { catchUp, failedRunId, logTail, noChangeReason, PR_LIMITS_VERSION, QA_STOPPED, unpushedFix } from './prOwnership.ts';
@@ -51,13 +54,12 @@ import { Ticker } from './ticker.ts';
 import { Outbox } from './outbox.ts';
 import { DEFAULT_LISTEN, DEFAULT_VOICE, listenSettings, speaks, Voice, voiceSettings } from './voice.ts';
 import { Notifier } from './notifier.ts';
-import { githubIssueBody, JiraSync } from './jiraSync.ts';
 import { clip, plainText, stuckAgents } from './notify.ts';
 import { DEFAULT_NOTIFY, notifySettings, officeUrl } from '../shared/notify.ts';
 import { cloudSettings, DEFAULT_CLOUD } from '../shared/cloud.ts';
 import { agentActivity, lineActivity, sameActivity, type SeenActivity } from '../shared/activity.ts';
 import { WeatherService } from './weather.ts';
-import { blockers, holdUps, waitsMessage } from '../shared/issues.ts';
+import { blockers, holdUps, issueRef, resolvesLine, waitsMessage } from '../shared/issues.ts';
 import { dayKey, journalFrame, legacyAgent, legacyRequest } from '../shared/journal.ts';
 import { cleanStyle, HAIR_COLORS, SKIN_TONES, type AgentStyle } from '../shared/looks.ts';
 import { achievementDef, type ProgressView } from '../shared/progress.ts';
@@ -84,6 +86,8 @@ import type {
   EffortLevel,
   HireRequestView,
   IssueInfo,
+  IssueTrackerConfig,
+  JiraView,
   LogLine,
   MachineHost,
   OfficeUpdateView,
@@ -117,6 +121,8 @@ interface PersistedRepo {
   color: string;
   autoAssign: boolean;
   autoMerge: boolean; // PRs merge themselves once QA passes and GitHub's checks are green
+  tracker: IssueTrackerConfig; // where the floor's issues live (issueTracker.ts)
+  trackerFromPr?: number; // PRs numbered up to this were made for the floor's previous tracker (issueTracker.ts linkPull)
   browserTesting: boolean;
   links: string[]; // other connected repos this floor's agents may read
   localPath: string | null; // the manager's own project folder (null: a clone under WORKSPACE_ROOT)
@@ -562,6 +568,7 @@ export class Swarm {
     author: (repoId, pr) => this.state.agents.find((a) => a.repoId === repoId && a.role !== 'ceo' && a.task !== 'qa' && a.prNumber === pr)?.name ?? null,
   });
   private repoRt = new Map<string, RepoRuntime>();
+  private closedForMerge = new Set<string>(); // `${repoId}#${pr}`: the office closed (or tried to close) the merged PR's issues
   private issueAges = new IssueAges(); // when the issues behind recent merges were filed, for the whiteboard
   private deskAlerts = new Map<string, string>(); // agent id -> the desk setup error the manager was last told about
   private prepStrikes = new Map<string, PrepStrikes>(); // `${repoId}#${pr}:${task}` -> its desks that couldn't be set up
@@ -601,8 +608,8 @@ export class Swarm {
   private readonly envSecrets = envSecrets(process.env);
   /** Notifications to the manager's devices and chat apps (docs/pocket.md). The demo's only log what they'd send. */
   readonly notifier: Notifier;
-  /** Files GitHub issues for Jira tasks on a mapped project (secrets.json's jiraProjectFloors). Polled, not pushed. */
-  private readonly jiraSync: JiraSync;
+  /** The office's Jira account as the tabs see it (Settings → Jira); the token stays in the secrets file. */
+  private jiraAccount: JiraView = { configured: false, baseUrl: '', email: '' };
   /** Settings → Cloud agents: the Upstash account and what cloud agents sign in with (docs/cloud.md). The demo's is fake. */
   readonly cloud: Cloud;
   /** Cloud agents' machines: an Upstash Box each. */
@@ -645,11 +652,7 @@ export class Swarm {
       channelsChanged: (notifyChannels) => this.broadcast({ type: 'notifyChannels', notifyChannels }),
       log: (line) => console.warn(line),
     });
-    this.jiraSync = new JiraSync({
-      secretsFile: path.join(HOME_DIR, backend.demo ? 'demo-secrets.json' : 'secrets.json'),
-      stateFile: path.join(HOME_DIR, backend.demo ? 'demo-jira-synced.json' : 'jira-synced.json'),
-      log: (line) => console.warn(line),
-    });
+    void readSecrets(this.secretsFile()).then((s) => (this.jiraAccount = jiraViewOf(s)));
     this.cloud = new Cloud({
       // The demo's fake cloud keeps a file of its own: its tests run beside the notifier's, which share demo-secrets.json.
       secretsFile: path.join(HOME_DIR, backend.demo ? 'demo-cloud-secrets.json' : 'secrets.json'),
@@ -695,6 +698,7 @@ export class Swarm {
         repos: (loaded.repos ?? []).map((r) => ({
           ...r,
           autoMerge: r.autoMerge ?? true,
+          tracker: r.tracker ?? { kind: 'github' },
           links: r.links ?? [],
           mission: r.mission ?? '',
           summary: r.summary ?? '',
@@ -899,8 +903,6 @@ export class Swarm {
     void this.sweepMachines();
     setInterval(() => this.greet(), 60_000);
     setTimeout(() => this.greet(), 5000);
-    setInterval(() => void this.pollJira(), JIRA_POLL_INTERVAL_MS);
-    setTimeout(() => void this.pollJira(), 10_000);
     setInterval(() => this.emitOps(), OPS_TICK_MS); // the clock moves the numbers too: the last hour, today, errors turning into alarms
     setInterval(() => this.notifyStuck(), 60_000);
     setInterval(() => this.watchdogTick(), WATCHDOG_MS);
@@ -940,13 +942,13 @@ export class Swarm {
         const rt = repo && this.repoRt.get(repo.id);
         if (!repo || !rt || a.role === 'ceo' || !a.task) return;
         const [issue, pr] = await Promise.all([
-          a.task === 'issue' && a.issueNumber ? this.backend.issueState(repo.fullName, a.issueNumber).catch(() => null) : null,
-          a.prNumber ? this.backend.prDetails(repo.fullName, a.prNumber).catch(() => null) : null,
+          a.task === 'issue' && a.issueNumber ? this.issues(repo).issueState(a.issueNumber).catch(() => null) : null,
+          a.prNumber ? this.prDetails(repo, a.prNumber).catch(() => null) : null,
         ]);
         // What GitHub said is learned like a sync's asks, so cleanUpClosed clears the desks, QA records and holds.
         if (issue === 'CLOSED' && a.issueNumber) rt.closedIssues.set(a.issueNumber, Date.now());
         if (pr && pr.state !== 'OPEN' && !rt.closedPulls.has(pr.number)) {
-          rt.closedPulls.set(pr.number, { number: pr.number, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, at: Date.now() });
+          rt.closedPulls.set(pr.number, { number: pr.number, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, otherTracker: pr.otherTracker, at: Date.now() });
           this.holdIssues(repo, rt.closedPulls.get(pr.number)!);
         }
         plan.set(
@@ -1010,7 +1012,7 @@ export class Swarm {
       }
       if (this.slotsFull()) continue; // stays 'stopped'; the manager can resume it later
       counts.resumed++;
-      void this.message(a.id, resumeNote(a, fix)).catch((err) => console.warn(`could not resume ${a.name}`, err));
+      void this.message(a.id, resumeNote(a, fix, this.state.repos.find((r) => r.id === a.repoId)?.tracker)).catch((err) => console.warn(`could not resume ${a.name}`, err));
     }
   }
 
@@ -1042,6 +1044,7 @@ export class Swarm {
       color: r.color,
       autoAssign: r.autoAssign,
       autoMerge: r.autoMerge,
+      tracker: r.tracker,
       folderSync: rt.folderSync,
       browserTesting: r.browserTesting,
       links: r.links,
@@ -1085,6 +1088,7 @@ export class Swarm {
       status: a.status,
       issueNumber: a.issueNumber,
       issueTitle: a.issueTitle,
+      ...(a.issueNumber != null && this.repoTracker(a.repoId)?.kind === 'jira' ? { issueRef: issueRef(this.repoTracker(a.repoId), a.issueNumber) } : {}),
       branch: a.branch,
       prNumber: a.prNumber,
       prUrl: a.prUrl,
@@ -1151,6 +1155,7 @@ export class Swarm {
       doctor: this.doctorView(),
       clis: this.clis,
       ...this.voice.keyView(),
+      jira: this.jiraAccount,
       voiceCache: this.voice.cacheInfo(),
       weather: this.weather.current(),
       ticker: this.ticker.recent(),
@@ -1318,6 +1323,24 @@ export class Swarm {
     return r;
   }
 
+  /** The floor's issues: every issue read or write goes through its tracker. */
+  private issues(repo: PersistedRepo): IssueTracker {
+    return trackerFor(this.backend, repo);
+  }
+
+  private repoTracker(repoId: string) {
+    return this.state.repos.find((r) => r.id === repoId)?.tracker;
+  }
+
+  /** The floor's PRs, linked to its issues the way its tracker does (issueTracker.ts linkPull). */
+  private async listPulls(repo: PersistedRepo) {
+    return (await this.backend.listPulls(repo.fullName)).map((p) => linkPull(p, repo.tracker, repo.trackerFromPr));
+  }
+
+  private async prDetails(repo: PersistedRepo, number: number) {
+    return linkPull(await this.backend.prDetails(repo.fullName, number), repo.tracker, repo.trackerFromPr);
+  }
+
   private agent(id: string) {
     const a = this.state.agents.find((x) => x.id === id);
     if (!a) throw new HttpError(404, `No agent ${id}`);
@@ -1429,6 +1452,7 @@ export class Swarm {
       color: FLOOR_COLORS[(floor - 1) % FLOOR_COLORS.length],
       autoAssign: !!opts.autoAssign,
       autoMerge: true,
+      tracker: { kind: 'github' },
       browserTesting: true,
       links: [],
       localPath: folder,
@@ -1559,6 +1583,80 @@ export class Swarm {
     return this.repoView(repo);
   }
 
+  // ---------- issue trackers ----------
+
+  /** The secrets file: Jira's credentials, among others (secrets.ts). */
+  private secretsFile() {
+    return path.join(HOME_DIR, this.backend.demo ? 'demo-secrets.json' : 'secrets.json');
+  }
+
+  /**
+   * Where the floor's issues live (Settings on the floor). Only while it is quiet, as issue numbers then name another
+   * tracker's issues: nobody working, no open pull request for an issue. A Jira project must be readable first.
+   */
+  async setTracker(id: string, body: unknown) {
+    const repo = this.repo(id);
+    let next: IssueTrackerConfig;
+    try {
+      next = parseTrackerConfig(body);
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    if (next.kind === repo.tracker.kind && (next.kind === 'github' || (repo.tracker.kind === 'jira' && next.project === repo.tracker.project))) return this.repoView(repo);
+    const rt = this.repoRt.get(id)!;
+    const busy = this.state.agents.filter((a) => a.repoId === id && a.role !== 'ceo' && BUSY.includes(a.status));
+    if (busy.length) throw new HttpError(409, `Pause the floor first: ${busy.map((a) => a.name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still working.`);
+    const open = rt.pulls.filter((p) => p.state === 'OPEN' && issuesResolvedBy(p).length);
+    if (open.length) throw new HttpError(409, `Merge or close the floor's open pull requests for issues first: ${open.map((p) => `#${p.number}`).join(', ')}.`);
+    if (next.kind === 'jira') {
+      try {
+        await this.backend.jira.tracker(next.project).listIssues();
+      } catch (err) {
+        throw new HttpError(400, `Could not read Jira project ${next.project}: ${(err as Error).message}`);
+      }
+    }
+    repo.tracker = next;
+    // The PRs so far were for the old tracker's issues: their swarm/issue-<n> branches name its numbers, not these.
+    const prs = [...rt.pulls.map((p) => p.number), ...rt.closedPulls.keys(), repo.trackerFromPr ?? 0];
+    repo.trackerFromPr = Math.max(...prs);
+    rt.pulls = rt.pulls.map((p) => linkPull(p, next, repo.trackerFromPr));
+    for (const [n, p] of rt.closedPulls) rt.closedPulls.set(n, { ...p, closesIssues: [], otherTracker: true });
+    rt.issues = [];
+    rt.closedIssues.clear();
+    for (const k of [...rt.openAt.keys()]) if (k.startsWith('issue#')) rt.openAt.delete(k);
+    this.state.held = this.state.held.filter((h) => h.repoId !== id);
+    this.save();
+    this.emitRepo(repo);
+    this.toast('success', `${repo.fullName} now takes its issues from ${next.kind === 'jira' ? `Jira project ${next.project}` : 'GitHub'}.`);
+    void this.syncRepo(id);
+    return this.repoView(repo);
+  }
+
+  /** Settings → Jira: save the site, email and API token once Jira accepts them, or remove them (`remove: true`). */
+  async setJira(body: unknown) {
+    const b = (body ?? {}) as Record<string, unknown>;
+    const file = this.secretsFile();
+    if (b.remove === true) {
+      await mergeSecrets(file, { jiraBaseUrl: undefined, jiraEmail: undefined, jiraApiToken: undefined });
+    } else {
+      const baseUrl = jiraSiteUrl(typeof b.baseUrl === 'string' ? b.baseUrl : '');
+      const email = typeof b.email === 'string' ? b.email.trim() : '';
+      const apiToken = typeof b.apiToken === 'string' ? b.apiToken.trim() : '';
+      if (!baseUrl) throw new HttpError(400, 'Your Jira site is its address, like https://your-company.atlassian.net');
+      if (!/^\S+@\S+$/.test(email)) throw new HttpError(400, 'Use the email you sign in to Jira with');
+      if (!apiToken || apiToken.length > 1000 || /\s/.test(apiToken)) throw new HttpError(400, 'Paste an API token from id.atlassian.com → Security → API tokens');
+      try {
+        await this.backend.jira.check({ baseUrl, email, apiToken });
+      } catch (err) {
+        throw new HttpError(400, (err as Error).message);
+      }
+      await mergeSecrets(file, { jiraBaseUrl: baseUrl, jiraEmail: email, jiraApiToken: apiToken });
+    }
+    this.jiraAccount = jiraViewOf(await readSecrets(file));
+    this.broadcast({ type: 'jira', jira: this.jiraAccount });
+    return this.jiraAccount;
+  }
+
   /** The manager's "Pause floor": auto-assign off, and every busy agent here stopped right now, not just drained. */
   pauseFloor(id: string) {
     const repo = this.repo(id);
@@ -1610,7 +1708,7 @@ export class Swarm {
     let step = mergeStep(pr, rec, Date.now(), { base: repo.defaultBranch });
     if (step.do === 'details') {
       // GitHub works mergeability out lazily and lists often say UNKNOWN; asking about the PR itself gets an answer.
-      const d = await this.backend.prDetails(repo.fullName, pr.number);
+      const d = await this.prDetails(repo, pr.number);
       pr = { ...pr, headSha: d.headSha, mergeable: d.mergeable, mergeState: d.mergeState };
       step = mergeStep(pr, rec, Date.now(), { base: repo.defaultBranch, detailed: true });
     }
@@ -1643,7 +1741,7 @@ export class Swarm {
       // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses); CI checks the result.
       this.mergeNote(rec, `updating the branch with ${repo.defaultBranch}`);
       await this.backend.updateBranch(repo.fullName, pr.number);
-      const details = await this.backend.prDetails(repo.fullName, pr.number);
+      const details = await this.prDetails(repo, pr.number);
       this.setQa(rec, { passedSha: details.headSha });
       return false;
     }
@@ -1679,8 +1777,9 @@ export class Swarm {
    * After the office merges a PR: close the issues it resolves now rather than waiting for GitHub's "Closes #N" (which
    * lags, and never comes when the link wasn't recognised), so the scheduler doesn't hand them out again. Never throws.
    */
-  private async closeResolvedIssues(repo: PersistedRepo, prNumber: number, pr: Pick<PullInfo, 'headRefName' | 'closesIssues'>) {
+  private async closeResolvedIssues(repo: PersistedRepo, prNumber: number, pr: Pick<PullInfo, 'headRefName' | 'closesIssues' | 'otherTracker' | 'url'>) {
     const numbers = issuesResolvedBy(pr);
+    this.closedForMerge.add(`${repo.id}#${prNumber}`);
     const rt = this.repoRt.get(repo.id);
     if (rt && rt.issues.some((i) => numbers.includes(i.number))) {
       rt.issues = rt.issues.filter((i) => !numbers.includes(i.number));
@@ -1689,15 +1788,30 @@ export class Swarm {
     // A merge is the normal end: whoever only remembers the PR or its issues is cleared, and nobody's session stops.
     if (rt) {
       for (const n of numbers) rt.closedIssues.set(n, Date.now());
-      this.learnPull(repo, { number: prNumber, headRefName: pr.headRefName, closesIssues: pr.closesIssues }, 'MERGED');
+      this.learnPull(repo, { number: prNumber, headRefName: pr.headRefName, closesIssues: pr.closesIssues, otherTracker: pr.otherTracker }, 'MERGED');
     }
     for (const n of numbers) {
       try {
-        if ((await this.backend.issueState(repo.fullName, n)) !== 'OPEN') continue;
-        await this.backend.closeIssue(repo.fullName, n, `Shipped in #${prNumber}`);
+        if ((await this.issues(repo).issueState(n)) !== 'OPEN') continue;
+        await this.issues(repo).closeIssue(n, repo.tracker.kind === 'jira' ? `Shipped in ${repo.fullName}#${prNumber}: ${pr.url}` : `Shipped in #${prNumber}`);
       } catch (err) {
         console.warn(`could not close ${repo.fullName}#${n} after merging #${prNumber}`, err);
       }
+    }
+  }
+
+  /**
+   * On a floor whose issues aren't GitHub's, nothing closes an issue when someone merges its PR on GitHub themselves
+   * ("Closes #N" only closes GitHub issues), so the office does, once per PR.
+   */
+  private closeMergedElsewhere(repo: PersistedRepo, rt: RepoRuntime) {
+    if (repo.tracker.kind === 'github') return;
+    const open = new Set(rt.issues.map((i) => i.number));
+    for (const p of rt.pulls) {
+      const key = `${repo.id}#${p.number}`;
+      if (p.state !== 'MERGED' || this.closedForMerge.has(key) || !issuesResolvedBy(p).some((n) => open.has(n))) continue;
+      this.closedForMerge.add(key);
+      void this.closeResolvedIssues(repo, p.number, p);
     }
   }
 
@@ -1752,7 +1866,7 @@ export class Swarm {
     const rt = this.repoRt.get(repoId);
     if (!repo || !rt || rt.cloneStatus !== 'ready') return;
     try {
-      const pulls = rt.lastSync ? rt.pulls : await this.backend.listPulls(repo.fullName);
+      const pulls = rt.lastSync ? rt.pulls : await this.listPulls(repo);
       const agents = this.state.agents.filter((a) => a.repoId === repo.id);
       const keep = {
         // Floor desks: the previews', and those of agents not on a machine yet. Old desks go once their agents moved.
@@ -1858,9 +1972,16 @@ export class Swarm {
     const rt = this.repoRt.get(id);
     if (!repo || !rt || rt.syncing) return;
     rt.syncing = true;
+    const tracker = repo.tracker;
+    let stale = false;
     try {
       const started = Date.now();
-      const [issues, pulls] = await Promise.all([this.backend.listIssues(repo.fullName), this.backend.listPulls(repo.fullName)]);
+      const [issues, pulls] = await Promise.all([this.issues(repo).listIssues(), this.listPulls(repo)]);
+      // The floor switched trackers meanwhile (setTracker): these are the old tracker's issues, so look again.
+      if (repo.tracker !== tracker) {
+        stale = true;
+        return;
+      }
       rt.issues = issues;
       rt.pulls = pulls;
       this.issueAges.learn(repo.id, issues);
@@ -1876,6 +1997,7 @@ export class Swarm {
       this.cleanUpClosed(repo);
       this.recordSync(repo, rt.pulls);
       this.reconcilePulls(repo, rt.pulls);
+      this.closeMergedElsewhere(repo, rt);
       // Something was merged since the last look (by the office or anyone else): bring the folder up to date.
       const newest = pulls.reduce<string | null>((m, p) => (p.mergedAt && (!m || p.mergedAt > m) ? p.mergedAt : m), null);
       if (newest !== rt.lastMergedAt) {
@@ -1887,6 +2009,7 @@ export class Swarm {
       rt.syncError = (err as Error).message;
     } finally {
       rt.syncing = false;
+      if (stale) void this.syncRepo(id);
     }
     if (this.repoRt.has(id)) this.emitRepo(repo);
   }
@@ -1895,7 +2018,7 @@ export class Swarm {
   private async lookUpIssueAges(repo: PersistedRepo) {
     const wanted = this.issueAges.wanted(repo.id, this.repoRt.get(repo.id)?.pulls ?? [], Date.now());
     if (!wanted.length) return;
-    for (const n of wanted) this.issueAges.know(repo.id, n, (await this.backend.issueDetails(repo.fullName, n).catch(() => null))?.createdAt);
+    for (const n of wanted) this.issueAges.know(repo.id, n, (await this.issues(repo).issueDetails(n).catch(() => null))?.createdAt);
     const rt = this.repoRt.get(repo.id);
     if (!rt) return;
     this.issueAges.stamp(repo.id, rt.pulls);
@@ -1932,36 +2055,17 @@ export class Swarm {
   async createIssue(repoId: string, title: string, body: string, assignTo?: string) {
     const repo = this.repo(repoId);
     if (!title.trim()) throw new HttpError(400, 'An issue needs a title');
-    const number = await this.backend.createIssue(repo.fullName, title.trim(), body);
+    const number = await this.issues(repo).createIssue(title.trim(), body);
     await this.syncRepo(repo.id);
-    this.toast('success', `Issue #${number} filed on ${repo.fullName}`);
+    this.toast('success', `Issue ${issueRef(repo.tracker, number)} filed on ${repo.fullName}`);
     if (assignTo) await this.assign(assignTo, number);
     else setTimeout(() => this.schedule(), 200);
     return number;
   }
 
-  /** secrets.json's jiraProjectFloors: file any open Jira issue not seen before as a GitHub issue on its floor. */
-  private async pollJira() {
-    const groups = await this.jiraSync.pending().catch((err) => {
-      console.warn('Jira poll failed', err);
-      return [];
-    });
-    for (const { repoId, issues } of groups) {
-      if (!this.state.repos.some((r) => r.id === repoId)) continue; // the floor was removed since it was mapped
-      for (const issue of issues) {
-        try {
-          await this.createIssue(repoId, issue.summary, githubIssueBody(issue));
-          await this.jiraSync.markSynced(issue.key);
-        } catch (err) {
-          console.warn(`could not file Jira ${issue.key} on ${repoId}`, err);
-        }
-      }
-    }
-  }
-
   async mergePull(repoId: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'squash') {
     const repo = this.repo(repoId);
-    const pr = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === number) ?? (await this.backend.prDetails(repo.fullName, number));
+    const pr = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === number) ?? (await this.prDetails(repo, number));
     await this.backend.mergePull(repo.fullName, number, method);
     this.toast('success', `Merged PR #${number} into ${repo.defaultBranch}`);
     this.notifyMerge(repo, number, pr.title);
@@ -1973,9 +2077,9 @@ export class Swarm {
   /** The manager's Close on a PR: closed on GitHub, and its QA, fix and anyone working on it stop now. */
   async closePull(repoId: string, number: number) {
     const repo = this.repo(repoId);
-    const pr = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === number) ?? (await this.backend.prDetails(repo.fullName, number).catch(() => null));
+    const pr = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === number) ?? (await this.prDetails(repo, number).catch(() => null));
     await this.backend.closePull(repo.fullName, number);
-    this.learnPull(repo, { number, headRefName: pr?.headRefName ?? '', closesIssues: pr?.closesIssues ?? [] }, 'CLOSED');
+    this.learnPull(repo, { number, headRefName: pr?.headRefName ?? '', closesIssues: pr?.closesIssues ?? [], otherTracker: pr?.otherTracker }, 'CLOSED');
     await this.syncRepo(repo.id);
   }
 
@@ -1983,13 +2087,13 @@ export class Swarm {
   async closeIssueByManager(repoId: string, number: number, resolvedBy?: number) {
     const repo = this.repo(repoId);
     const rt = this.repoRt.get(repo.id);
-    const state = rt?.issues.some((i) => i.number === number) ? 'OPEN' : await this.backend.issueState(repo.fullName, number).catch(() => null);
+    const state = rt?.issues.some((i) => i.number === number) ? 'OPEN' : await this.issues(repo).issueState(number).catch(() => null);
     checkCloseIssue({ floor: repo.floor, number, state, pulls: rt?.pulls ?? [] });
     const by = this.state.settings.managerName || 'the manager';
     // From the office doctor, for an issue a merged PR resolved: closed as completed, not as not planned.
-    if (resolvedBy) await this.backend.closeIssue(repo.fullName, number, `Resolved by #${resolvedBy}; closed by ${by} from the cubefarm office.`, 'completed');
-    else await this.backend.closeIssue(repo.fullName, number, `Closed as not planned by ${by} from the cubefarm office.`, 'not planned');
-    this.toast('info', `Closed #${number} on ${repo.fullName}`);
+    if (resolvedBy) await this.issues(repo).closeIssue(number, `Resolved by #${resolvedBy}; closed by ${by} from the cubefarm office.`, 'completed');
+    else await this.issues(repo).closeIssue(number, `Closed as not planned by ${by} from the cubefarm office.`, 'not planned');
+    this.toast('info', `Closed ${issueRef(repo.tracker, number)} on ${repo.fullName}`);
     this.learnIssueClosed(repo, number);
     await this.syncRepo(repo.id);
   }
@@ -2012,15 +2116,15 @@ export class Swarm {
     const ask = toAsk(this.holders(repo), this.state.qa.filter((q) => q.repoId === repo.id), held, this.floorState(rt), rt.openAt, Date.now());
     await Promise.all([
       ...ask.issues.map(async (n) => {
-        const state = await this.backend.issueState(repo.fullName, n).catch(() => null);
+        const state = await this.issues(repo).issueState(n).catch(() => null);
         if (state === 'CLOSED') rt.closedIssues.set(n, Date.now());
         else if (state === 'OPEN') rt.openAt.set(`issue#${n}`, Date.now());
       }),
       ...ask.pulls.map(async (n) => {
-        const pr = await this.backend.prDetails(repo.fullName, n).catch(() => null);
+        const pr = await this.prDetails(repo, n).catch(() => null);
         if (pr?.state === 'OPEN') rt.openAt.set(`pr#${n}`, Date.now());
         else if (pr) {
-          rt.closedPulls.set(n, { number: n, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, at: Date.now() });
+          rt.closedPulls.set(n, { number: n, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, otherTracker: pr.otherTracker, at: Date.now() });
           this.holdIssues(repo, rt.closedPulls.get(n)!);
         }
       }),
@@ -2136,7 +2240,7 @@ export class Swarm {
   private learnPull(repo: PersistedRepo, pr: Omit<KnownPull, 'state'>, state: 'CLOSED' | 'MERGED', rebuild = false): string[] {
     const rt = this.repoRt.get(repo.id);
     if (!rt) return [];
-    const known: LearnedPull = { number: pr.number, headRefName: pr.headRefName, closesIssues: pr.closesIssues, state, at: Date.now() };
+    const known: LearnedPull = { number: pr.number, headRefName: pr.headRefName, closesIssues: pr.closesIssues, otherTracker: pr.otherTracker, state, at: Date.now() };
     rt.closedPulls.set(pr.number, known);
     if (!rebuild) this.holdIssues(repo, known);
     if (state === 'CLOSED' && rt.pulls.some((p) => p.number === pr.number && p.state === 'OPEN')) {
@@ -2691,11 +2795,11 @@ export class Swarm {
     this.ensureSlot();
     const issues = this.repoRt.get(repo.id)?.issues ?? [];
     const issue = issues.find((i) => i.number === issueNumber);
-    if (!issue) throw new HttpError(404, `Issue #${issueNumber} is not open on ${repo.fullName}`);
+    if (!issue) throw new HttpError(404, `Issue ${issueRef(repo.tracker, issueNumber)} is not open on ${repo.fullName}`);
     const waits = waitForDeps ? blockers(issue.body, new Set(issues.map((i) => i.number))) : [];
-    if (waits.length) throw new HttpError(409, waitsMessage(issueNumber, waits));
+    if (waits.length) throw new HttpError(409, waitsMessage(issueNumber, waits, repo.tracker));
     const holder = this.state.agents.find((x) => x.id !== a.id && x.repoId === repo.id && x.issueNumber === issueNumber && BUSY.includes(x.status));
-    if (holder) throw new HttpError(409, `${holder.name} is already working on #${issueNumber}`);
+    if (holder) throw new HttpError(409, `${holder.name} is already working on ${issueRef(repo.tracker, issueNumber)}`);
     if (this.isHeld(repo.id, issueNumber)) {
       // Assigned by hand: its wait after its PR closed is over.
       this.state.held = this.state.held.filter((h) => !(h.repoId === repo.id && h.issue === issueNumber));
@@ -2726,7 +2830,7 @@ export class Swarm {
       else if (a.sessionCli !== 'claude') resume = undefined;
     }
     if (!inTerminal) return { resumeSessionId: resume };
-    const what = a.role === 'ceo' ? a.issueTitle : a.task === 'qa' ? `QA · PR #${a.prNumber}` : a.task === 'fix' ? `fixing PR #${a.prNumber}` : a.issueNumber ? `#${a.issueNumber} ${a.issueTitle ?? ''}` : null;
+    const what = a.role === 'ceo' ? a.issueTitle : a.task === 'qa' ? `QA · PR #${a.prNumber}` : a.task === 'fix' ? `fixing PR #${a.prNumber}` : a.issueNumber ? `${issueRef(this.repoTracker(a.repoId), a.issueNumber)} ${a.issueTitle ?? ''}` : null;
     return { terminal: this.terminalFor(a), cli, label: `${a.name}${what ? ` · ${what}` : ''}`.slice(0, 80).trim(), resumeSessionId: resume };
   }
 
@@ -2928,15 +3032,15 @@ export class Swarm {
     this.beginTask(
       a,
       { task: 'issue', issueNumber: issue.number, issueTitle: issue.title, branch, prNumber: null, prUrl: null, sessionId: null },
-      `Issue #${issue.number}: ${issue.title}`,
+      `Issue ${issueRef(repo.tracker, issue.number)}: ${issue.title}`,
       `Preparing worktree on ${branch}…`,
     );
     // GitHub's word, not the last sync's: an issue closed since then isn't started.
-    const live = await this.backend.issueState(repo.fullName, issue.number).catch(() => null);
+    const live = await this.issues(repo).issueState(issue.number).catch(() => null);
     if (a.status !== 'preparing') return void this.abandoned(a);
     const rt = this.repoRt.get(repo.id);
     if (rt && !stillOpen({ kind: 'issue', number: issue.number }, this.floorState(rt), live)) {
-      this.appendLog(a, [{ kind: 'system', text: `Issue #${issue.number} is closed; nothing to do.` }]);
+      this.appendLog(a, [{ kind: 'system', text: `Issue ${issueRef(repo.tracker, issue.number)} is closed; nothing to do.` }]);
       this.clearTask(a);
       this.learnIssueClosed(repo, issue.number);
       return;
@@ -2946,7 +3050,7 @@ export class Swarm {
     const { cwd } = desk;
 
     const prompt = [
-      `Please resolve GitHub issue #${issue.number}: ${issue.title}`,
+      `Please resolve ${repo.tracker.kind === 'jira' ? 'Jira' : 'GitHub'} issue ${issueRef(repo.tracker, issue.number)}: ${issue.title}`,
       `URL: ${issue.url}`,
       issue.labels.length ? `Labels: ${issue.labels.join(', ')}` : '',
       '',
@@ -3163,7 +3267,7 @@ export class Swarm {
     if (a.status === 'stopped') return; // the manager already logged the stop
     if (!result.ok) {
       this.issueFailed(repo, a.issueNumber);
-      return this.fail(a, result, `#${a.issueNumber}`);
+      return this.fail(a, result, issueRef(repo.tracker, a.issueNumber));
     }
     this.issueFailures.delete(`${repo.id}#${a.issueNumber}`);
     a.status = 'done';
@@ -3177,7 +3281,7 @@ export class Swarm {
     } else if (a.prNumber) {
       this.queueQa(repo, a.prNumber, a, a.issueNumber);
       this.appendLog(a, [{ kind: 'system', text: `📨 Handed PR #${a.prNumber} to QA.` }]);
-      this.toast('success', `${a.name} opened PR #${a.prNumber} for #${a.issueNumber}; it's off to QA`);
+      this.toast('success', `${a.name} opened PR #${a.prNumber} for ${issueRef(repo.tracker, a.issueNumber)}; it's off to QA`);
     } else {
       this.noPullRequest(a, repo);
     }
@@ -3194,14 +3298,14 @@ export class Swarm {
     // message() starts the session before its first await, so the scheduler can't hand this developer other work first.
     void this.message(
       a.id,
-      `You finished without opening a pull request for #${a.issueNumber}. Finish the remaining steps now: commit, push your branch and open the PR with "Closes #${a.issueNumber}". If the issue can't be done, open a draft PR that explains why.`,
+      `You finished without opening a pull request for ${issueRef(repo.tracker, a.issueNumber ?? '?')}. Finish the remaining steps now: commit, push your branch and open the PR with "${resolvesLine(repo.tracker, a.issueNumber ?? '?')}". If the issue can't be done, open a draft PR that explains why.`,
     ).catch(() => this.releaseIssue(a, repo));
   }
 
   private releaseIssue(a: PersistedAgent, repo: PersistedRepo) {
     const n = a.issueNumber;
     this.clearTask(a);
-    this.postMessage('office', `⚠️ ${a.name} finished #${n} on ${repo.fullName} without opening a pull request, so it's back on the board for anyone.`);
+    this.postMessage('office', `⚠️ ${a.name} finished ${issueRef(repo.tracker, n)} on ${repo.fullName} without opening a pull request, so it's back on the board for anyone.`);
   }
 
   // ---------- QA ----------
@@ -3288,7 +3392,7 @@ export class Swarm {
     const listed = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === prNumber);
     sendBackPatch(prNumber, listed, find(), repo.defaultBranch, note, from); // refuse before asking GitHub
     // The last sync's mergeability may be stale or UNKNOWN: ask about the PR itself whether it conflicts now.
-    const details = await this.backend.prDetails(repo.fullName, prNumber).catch(() => null);
+    const details = await this.prDetails(repo, prNumber).catch(() => null);
     const pr = details && listed ? { ...listed, state: details.state, mergeable: details.mergeable, mergeState: details.mergeState } : listed;
     const rec = find();
     const patch = sendBackPatch(prNumber, pr, rec, repo.defaultBranch, note, from);
@@ -3322,9 +3426,9 @@ export class Swarm {
       return void this.abandoned(a);
     };
     try {
-      pr = await this.backend.prDetails(repo.fullName, rec.prNumber);
+      pr = await this.prDetails(repo, rec.prNumber);
       const issueNumber = rec.issueNumber ?? pr.closesIssues[0] ?? null;
-      if (issueNumber) issue = await this.backend.issueDetails(repo.fullName, issueNumber).catch(() => null);
+      if (issueNumber) issue = await this.issues(repo).issueDetails(issueNumber).catch(() => null);
       Object.assign(a, { issueTitle: pr.title, prUrl: pr.url });
       this.emitAgent(a);
     } catch (err) {
@@ -3363,7 +3467,7 @@ export class Swarm {
       this.appendLog(a, [{ kind: 'system', text: `Updating PR #${pr.number}'s branch with ${repo.defaultBranch} first…` }]);
       try {
         await this.backend.updateBranch(repo.fullName, pr.number);
-        pr = await this.backend.prDetails(repo.fullName, pr.number);
+        pr = await this.prDetails(repo, pr.number);
       } catch (err) {
         this.appendLog(a, [{ kind: 'system', text: `  ⎿ GitHub couldn't update it (${oneLine(err)}); testing it as it is.` }]);
       }
@@ -3457,7 +3561,7 @@ export class Swarm {
       this.qaWaits.delete(key);
       // On a fail: a conflict with the default branch is the merge gate's job, not the manager's (on QA's last round),
       // and the checks are recorded so a re-run of a red one can count as the fix.
-      const pull = !pass ? await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null) : null;
+      const pull = !pass ? await this.prDetails(repo, rec.prNumber).catch(() => null) : null;
       const next = qaOutcome(pass, rec, pull);
       try {
         this.appendLog(a, [{ kind: 'system', text: '📎 Uploading evidence and posting the QA report on the PR…' }]);
@@ -3562,7 +3666,7 @@ export class Swarm {
       `Checking out PR #${rec.prNumber}…`,
     );
     // GitHub's word, not the last sync's: a PR closed or merged since then gets no fix.
-    const live = await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null);
+    const live = await this.prDetails(repo, rec.prNumber).catch(() => null);
     if (dev.status !== 'preparing') {
       if (this.state.qa.includes(rec) && rec.status === 'fixing') this.setQa(rec, { status: 'failed' });
       return void this.abandoned(dev);
@@ -3710,7 +3814,7 @@ export class Swarm {
   /** The PR's head commit and checks now; null (with a warning in the agent's log) when GitHub can't be asked. */
   private async prHead(a: PersistedAgent, repo: PersistedRepo, prNumber: number): Promise<Pick<PrDetails, 'headSha' | 'checks'> | null> {
     try {
-      return await this.backend.prDetails(repo.fullName, prNumber);
+      return await this.prDetails(repo, prNumber);
     } catch (err) {
       console.warn(`could not read the head of ${repo.fullName}#${prNumber}`, err);
       this.appendLog(a, [{ kind: 'system', text: `⚠ Could not check PR #${prNumber} for new commits (${oneLine(err)}); taking the fix at its word.` }]);
@@ -4055,7 +4159,7 @@ export class Swarm {
     const failures = (this.issueFailures.get(key) ?? 0) + 1;
     this.issueFailures.set(key, failures);
     if (failures === MAX_ISSUE_FAILURES) {
-      this.postMessage('office', `⚠️ Issue #${n} on ${repo.fullName} failed ${failures} sessions in a row, so auto-assign skips it now. Assign it to someone by hand once it's sorted.`);
+      this.postMessage('office', `⚠️ Issue ${issueRef(repo.tracker, n)} on ${repo.fullName} failed ${failures} sessions in a row, so auto-assign skips it now. Assign it to someone by hand once it's sorted.`);
     }
   }
 
@@ -4351,7 +4455,7 @@ export class Swarm {
 
   private ceoPromptInput(a: PersistedAgent): Parameters<typeof ceoSystemPrompt>[0] {
     const s = this.state.settings;
-    return { name: a.name, company: s.companyName, manager: s.managerName, notesFile: path.join(CEO_DIR, 'NOTES.md'), sessionLimit: s.sessionLimit, maxAgents: s.maxAgents, scaling: s.scaling };
+    return { name: a.name, company: s.companyName, manager: s.managerName, notesFile: path.join(CEO_DIR, 'NOTES.md'), sessionLimit: s.sessionLimit, maxAgents: s.maxAgents, scaling: s.scaling, jira: this.state.repos.some((r) => r.tracker.kind === 'jira') };
   }
 
   private async runCeoJob(a: PersistedAgent, job: CeoJob) {
@@ -4563,7 +4667,7 @@ export class Swarm {
     const repo = this.state.repos.find((r) => r.id === job.repoId);
     if (!rec || !repo) return null;
     const listed = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === rec.prNumber);
-    const pr = await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null);
+    const pr = await this.prDetails(repo, rec.prNumber).catch(() => null);
     if ((pr ?? listed)?.state !== 'OPEN') return null;
     return {
       number: rec.prNumber,
@@ -4599,7 +4703,7 @@ export class Swarm {
     const pr = Number(x.pr);
     const listed = repo ? this.repoRt.get(repo.id)?.pulls.find((p) => p.number === pr) : undefined;
     // The last sync may be a minute old and doesn't list closed PRs: ask GitHub about this one.
-    const pull = repo && x.floor === jobFloor ? await this.backend.prDetails(repo.fullName, pr).catch(() => listed) : listed;
+    const pull = repo && x.floor === jobFloor ? await this.prDetails(repo, pr).catch(() => listed) : listed;
     const rec = repo ? this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === pr) : undefined;
     checkTriageTarget({ jobFloor, floor: x.floor, pr, pull, status: rec?.status });
     return { repo: repo!, rec: rec!, listed };
@@ -4648,9 +4752,9 @@ export class Swarm {
     await this.backend.closePull(repo.fullName, rec.prNumber);
     this.postMessage('office', `🗂️ ${ceo} closed PR #${rec.prNumber} on floor ${repo.floor}: ${comment.split('\n')[0].slice(0, 200)}`);
     this.dropRecord(repo, rec.prNumber);
-    this.learnPull(repo, { number: rec.prNumber, headRefName: listed?.headRefName ?? '', closesIssues: listed?.closesIssues ?? [] }, 'CLOSED', true); // built again
+    this.learnPull(repo, { number: rec.prNumber, headRefName: listed?.headRefName ?? '', closesIssues: listed?.closesIssues ?? [], otherTracker: listed?.otherTracker }, 'CLOSED', true); // built again
     void this.syncRepo(repo.id);
-    return `Closed PR #${rec.prNumber}.${issues.length ? ` ${issues.map((n) => `#${n}`).join(', ')} stay${issues.length === 1 ? 's' : ''} open, so a developer builds it again.` : ''}`;
+    return `Closed PR #${rec.prNumber}.${issues.length ? ` ${issues.map((n) => `${issueRef(repo.tracker, n)}`).join(', ')} stay${issues.length === 1 ? 's' : ''} open, so a developer builds it again.` : ''}`;
   }
 
   private async triageEscalate(x: { floor: number; pr: number; reason: string }) {
@@ -5380,7 +5484,7 @@ export class Swarm {
   }
 
   private agentDoing(a: PersistedAgent) {
-    return !BUSY.includes(a.status) ? null : a.task === 'qa' ? `testing PR #${a.prNumber}` : a.task === 'fix' ? `fixing PR #${a.prNumber}` : `issue #${a.issueNumber}`;
+    return !BUSY.includes(a.status) ? null : a.task === 'qa' ? `testing PR #${a.prNumber}` : a.task === 'fix' ? `fixing PR #${a.prNumber}` : `issue ${issueRef(this.repoTracker(a.repoId), a.issueNumber)}`;
   }
 
   /** What an agent runs, defaults resolved, for the CEO. */
@@ -5414,6 +5518,7 @@ export class Swarm {
           profile: r.summary || null,
           qaBrief: r.qaBrief || null,
           preview: { command: r.preview.command, env: r.preview.env, status: this.previews.view(r).status },
+          issues: r.tracker.kind === 'jira' ? `Jira project ${r.tracker.project}: issues are ${r.tracker.project}-N, and number N is the same issue` : 'GitHub issues',
           autoAssign: r.autoAssign,
           autoMerge: r.autoMerge,
           folderSync: rt.folderSync,
@@ -5438,6 +5543,7 @@ export class Swarm {
             .map((a) => ({ id: a.id, name: a.name, status: a.status, doing: this.agentDoing(a), ...this.agentSetup(a) })),
           backlog: rt.issues.map((i) => ({
             number: i.number,
+            ...(r.tracker.kind === 'jira' ? { key: issueRef(r.tracker, i.number) } : {}),
             title: i.title,
             waitsFor: blockers(i.body, open),
             inProgress: this.issueTaken(r, i.number),
@@ -5530,46 +5636,48 @@ export class Swarm {
     const title = String(x.title ?? '').trim().slice(0, 120);
     if (!title) throw new Error('An issue needs a title.');
     const body = `${String(x.body ?? '').trim()}\n\n---\n_Filed by ${this.ceo().name}, the cubefarm CEO._`;
-    const n = await this.backend.createIssue(repo.fullName, title, body);
+    const n = await this.issues(repo).createIssue(title, body);
     this.ceoIssues.record(repo.id);
-    return `Filed #${n} on floor ${repo.floor}: ${title}.`;
+    return `Filed ${issueRef(repo.tracker, n)} on floor ${repo.floor}: ${title}.`;
   }
 
   /** Rewrite an open issue's "Depends on #N" line (see planDependencies for what is refused). */
-  private async setDependencies(x: { floor: number; number: number; depends_on: number[] }) {
+  private async setDependencies(x: { floor: number; number: IssueId; depends_on: IssueId[] }) {
     const repo = this.floorRepo(x.floor);
     const issues = this.repoRt.get(repo.id)?.issues ?? [];
-    const deps = (x.depends_on ?? []).map(Number);
-    const asked = [Number(x.number), ...deps].filter((n) => !issues.some((i) => i.number === n));
-    const states = new Map(await Promise.all([...new Set(asked)].map(async (n) => [n, await this.backend.issueState(repo.fullName, n).catch(() => null)] as const)));
+    const number = issueNumberOf(x.number, repo.tracker);
+    const deps = (x.depends_on ?? []).map((d) => issueNumberOf(d, repo.tracker));
+    const asked = [number, ...deps].filter((n) => !issues.some((i) => i.number === n));
+    const states = new Map(await Promise.all([...new Set(asked)].map(async (n) => [n, await this.issues(repo).issueState(n).catch(() => null)] as const)));
     const plan = planDependencies({
       floor: repo.floor,
-      number: Number(x.number),
+      number,
       dependsOn: deps,
       issues,
       closed: (n) => states.get(n) === 'CLOSED',
-      inProgress: this.issueTaken(repo, Number(x.number)),
+      inProgress: this.issueTaken(repo, number),
+      ref: (n) => issueRef(repo.tracker, n),
     });
     if (plan.body !== null) {
-      await this.backend.editIssue(repo.fullName, Number(x.number), { body: plan.body });
+      await this.issues(repo).editIssue(number, { body: plan.body });
       await this.syncRepo(repo.id); // the scheduler sees the new order right away
     }
     return plan.summary;
   }
 
   /** Close an open issue as not planned, with the CEO's reason as its comment (see checkCloseIssue for what is refused). */
-  private async closeIssue(x: { floor: number; number: number; reason: string }) {
+  private async closeIssue(x: { floor: number; number: IssueId; reason: string }) {
     const repo = this.floorRepo(x.floor);
-    const n = Number(x.number);
+    const n = issueNumberOf(x.number, repo.tracker);
     const rt = this.repoRt.get(repo.id);
     const reason = String(x.reason ?? '').trim().slice(0, 1000);
     if (!reason) throw new HttpError(400, 'Say why the issue is closing: the reason is posted on it as a comment.');
-    const state = rt?.issues.some((i) => i.number === n) ? 'OPEN' : await this.backend.issueState(repo.fullName, n).catch(() => null);
-    checkCloseIssue({ floor: repo.floor, number: n, state, pulls: rt?.pulls ?? [] });
-    await this.backend.closeIssue(repo.fullName, n, reason, 'not planned');
-    this.postMessage('office', `🗂️ ${this.ceo().name} closed #${n} on floor ${repo.floor}: ${reason.split('\n')[0].slice(0, 200)}`);
+    const state = rt?.issues.some((i) => i.number === n) ? 'OPEN' : await this.issues(repo).issueState(n).catch(() => null);
+    checkCloseIssue({ floor: repo.floor, number: n, state, pulls: rt?.pulls ?? [], ref: (i) => issueRef(repo.tracker, i) });
+    await this.issues(repo).closeIssue(n, reason, 'not planned');
+    this.postMessage('office', `🗂️ ${this.ceo().name} closed ${issueRef(repo.tracker, n)} on floor ${repo.floor}: ${reason.split('\n')[0].slice(0, 200)}`);
     const stopped = this.learnIssueClosed(repo, n); // off the Kanban, out of the scheduler's queue, and whoever was on it stops
     await this.syncRepo(repo.id);
-    return `Closed #${n} on floor ${repo.floor} as not planned.${stopped.length ? ` ${nameList(stopped)} stopped working on it.` : ''}`;
+    return `Closed ${issueRef(repo.tracker, n)} on floor ${repo.floor} as not planned.${stopped.length ? ` ${nameList(stopped)} stopped working on it.` : ''}`;
   }
 }

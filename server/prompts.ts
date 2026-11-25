@@ -3,7 +3,8 @@
 // task decides which one (build an issue, test a pull request, fix one), and they carry the office's workflow and
 // safety rules.
 
-import type { AgentPromptView } from '../shared/types.ts';
+import { issueRef, resolvesLine } from '../shared/issues.ts';
+import type { AgentPromptView, IssueTrackerConfig } from '../shared/types.ts';
 
 export interface PromptAgent {
   name: string;
@@ -17,6 +18,8 @@ export interface PromptFloor {
   summary: string;
   mission: string;
   qaBrief: string;
+  /** Where its issues live; GitHub's when absent. */
+  tracker?: IssueTrackerConfig;
 }
 
 interface PromptBase {
@@ -86,7 +89,9 @@ export function devSystemPrompt({ agent: a, repo, port, cwd, branch, linked, fix
     `5. Push: ${push}`,
     fixing
       ? '6. Reply with a short summary of what you fixed.'
-      : `6. Open a pull request with the GitHub CLI: gh pr create --base ${repo.defaultBranch} --head ${branch} --title "<concise title>" --body "<what changed, how you verified it, assumptions>". The body must contain "Closes #<issue number>".`,
+      : repo.tracker?.kind === 'jira'
+        ? `6. Open a pull request with the GitHub CLI: gh pr create --base ${repo.defaultBranch} --head ${branch} --title "${issueRef(repo.tracker, '<n>')}: <concise title>" --body "<what changed, how you verified it, assumptions>". The issue is in Jira, not GitHub: the title starts with its key, the body contains "${resolvesLine(repo.tracker, '<n>')}", and never write "Closes #<n>" (that would close an unrelated GitHub issue).`
+        : `6. Open a pull request with the GitHub CLI: gh pr create --base ${repo.defaultBranch} --head ${branch} --title "<concise title>" --body "<what changed, how you verified it, assumptions>". The body must contain "Closes #<issue number>".`,
     fixing ? '' : '7. End your final message with the pull request URL on its own line.',
     '',
     'Rules: never push to the default branch, never force-push, never merge pull requests yourself (the office merges them once QA and the checks pass), and never edit files outside your worktree. If you cannot finish, open a draft PR (gh pr create --draft) explaining what is left and why.',

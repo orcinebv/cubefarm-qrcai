@@ -96,8 +96,6 @@ export const SYNC_INTERVAL_MS = 45_000;
 export const SCHEDULER_INTERVAL_MS = 8_000;
 // How often each floor's desks and finished branches are swept (also at start and after a let-go).
 export const DESK_SWEEP_INTERVAL_MS = 30 * 60_000;
-// How often mapped Jira projects (secrets.json's jiraProjectFloors) are checked for issues to file on GitHub.
-export const JIRA_POLL_INTERVAL_MS = 5 * 60_000;
 // Terminal lines kept per agent.
 export const LOG_BUFFER = 600;
 

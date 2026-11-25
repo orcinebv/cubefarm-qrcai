@@ -90,7 +90,8 @@ function AgentCard({ agent, repo }: { agent: Agent; repo: RepoView }) {
               <option value="">{choices.length ? 'Pick an issue or a PR…' : 'Nothing to pick up'}</option>
               {choices.map((c) => (
                 <option key={c.key} value={c.key}>
-                  {c.kind === 'qa' ? '🔍 PR ' : ''}#{c.number} {c.title}
+                  {c.kind === 'qa' ? '🔍 ' : ''}
+                  {c.ref} {c.title}
                 </option>
               ))}
             </select>

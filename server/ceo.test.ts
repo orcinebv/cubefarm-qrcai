@@ -136,6 +136,13 @@ describe('office tools', () => {
     ]);
   });
 
+  it('take an issue as a number or a key, and refuse anything else', async () => {
+    const { client } = await connect();
+    const call = (number: unknown) => client.callTool({ name: 'close_issue', arguments: { floor: 1, number, reason: 'x' } });
+    for (const ok of [12, '#12', 'RT-12']) expect((await call(ok)).isError).toBeFalsy();
+    for (const bad of ['RT 12', '12a', 0]) expect((await call(bad)).isError).toBe(true);
+  });
+
   it('still takes preview_env as a map of strings', async () => {
     const { client, floors } = await connect();
     await client.callTool({ name: 'set_floor_profile', arguments: { floor: 1, preview_env: { VITE_API: 'http://localhost:{port}' } } });
@@ -193,6 +200,11 @@ describe('planDependencies (set_dependencies)', () => {
     inProgress: false,
   };
   const deps = (over: Partial<DependsRequest>) => planDependencies({ ...base, ...over });
+
+  it("names a Jira floor's issues by their keys", () => {
+    expect(deps({ number: 6, dependsOn: [1], ref: (n) => `RT-${n}` }).summary).toBe('RT-6 on floor 1: depends on RT-1.');
+    expect(() => deps({ number: 6, dependsOn: [9], ref: (n) => `RT-${n}` })).toThrow('RT-9 is closed');
+  });
 
   it('rewrites the Depends on line and leaves the rest of the body alone', () => {
     expect(deps({ number: 5, dependsOn: [6] }).body).toBe('Depends on #6\n\nIntro\n\nMore');

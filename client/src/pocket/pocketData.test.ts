@@ -42,7 +42,7 @@ describe("an agent's actions", () => {
       ['qa', 5],
       ['qa', 9],
     ]);
-    expect(assignChoices(c)[0]).toEqual({ key: 'k1', kind: 'issue', number: 1, title: 'T1' });
+    expect(assignChoices(c)[0]).toEqual({ key: 'k1', kind: 'issue', number: 1, ref: '#1', title: 'T1' });
     expect(assignChoices(null)).toEqual([]);
   });
 

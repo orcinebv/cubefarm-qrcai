@@ -216,7 +216,7 @@ function errandNews(st: StoreState) {
     if (key === 'coffee:leaving' && Math.random() < 0.6) queue({ who: id, event: { kind: 'coffee' }, delay: 0.4, priority: 'event' });
     if (key === 'visit:there' && e) {
       const host = st.agents[e.spot.replace(/^visit-/, '')];
-      if (host) queue({ who: id, event: { kind: 'visit', host: host.name, issue: host.issueNumber }, delay: 2.5, priority: 'event' });
+      if (host) queue({ who: id, event: { kind: 'visit', host: host.name, issue: host.issueRef ?? host.issueNumber }, delay: 2.5, priority: 'event' });
     }
   }
 }

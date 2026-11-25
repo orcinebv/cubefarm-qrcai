@@ -63,6 +63,7 @@ function repo(patch: Partial<RepoView> = {}): RepoView {
     color: '#ff0000',
     autoAssign: true,
     autoMerge: true,
+    tracker: { kind: 'github' },
     folderSync: 'in sync',
     browserTesting: true,
     links: [],

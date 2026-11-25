@@ -1,5 +1,6 @@
 import type { LogLine, PreviewStatus, PreviewView, RepoView } from '../../../shared/types';
 import type { Agent, KanbanCard, KanbanColumns } from '../store';
+import { agentIssue } from '../issueRefs';
 import { testingLabel } from '../qaCard';
 import { officeNow } from '../officeTime';
 import { chipRects } from '../ui/channels';
@@ -107,7 +108,7 @@ export function drawTerminal(
           : agent.task === 'fix'
             ? `fixing PR #${agent.prNumber}`
             : agent.issueNumber
-              ? `issue #${agent.issueNumber}`
+              ? `issue ${agentIssue(agent)}`
               : 'idle';
   const host = agent.role === 'ceo' ? 'hq' : 'swarm';
   const title = `${agent.name.toLowerCase()}@${host} — ${job} — ${program}`;
@@ -484,7 +485,7 @@ function drawNote(ctx: CanvasRenderingContext2D, x: number, y: number, w: number
   ctx.fillStyle = '#2d3142';
   ctx.font = `700 22px ${SANS}`;
   ctx.textBaseline = 'top';
-  const header = `${card.prNumber ? 'PR ' : ''}#${card.number}`;
+  const header = card.prNumber ? `PR #${card.number}` : (card.ref ?? `#${card.number}`);
   ctx.fillText(header, 14, 12);
   const headerW = ctx.measureText(header).width;
   ctx.font = `500 19px ${SANS}`;
@@ -575,7 +576,7 @@ export function drawTag(ctx: CanvasRenderingContext2D, w: number, h: number, age
         : busy && agent.task === 'qa' && agent.prNumber
           ? `${agent.name} · 🧪 PR #${agent.prNumber}`
           : busy && agent.issueNumber
-            ? `${agent.name} · #${agent.issueNumber}`
+            ? `${agent.name} · ${agentIssue(agent)}`
             : agent.name;
   // With status shapes on, a badge at the right end says the status in shape and colour (the icon on the left is the detail).
   const badge = look.shapes ? h * 0.32 : 0;

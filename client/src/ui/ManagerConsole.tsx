@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { issueRef, trackerName } from '../../../shared/issues';
 import { TeamStats } from './CareerCard';
 import { api } from '../api';
 import { PreviewPill, PreviewSettings } from './AppViewer';
@@ -21,6 +22,7 @@ import { StatusPill } from './TerminalView';
 import { ThemeSettings } from './ThemeSettings';
 import { TimeLapseTab } from './TimeLapse';
 import { VoiceSettings } from './VoiceSettings';
+import { FloorTracker, JiraSettings } from './TrackerSettings';
 import { CloudSettings } from './CloudSettings';
 import { AccessibilitySettings } from './AccessibilitySettings';
 import { OutsideSettings } from './OutsideSettings';
@@ -161,6 +163,7 @@ function FloorRow({ repo, all }: { repo: RepoView; all: RepoView[] }) {
           Disconnect
         </button>
       </div>
+      <FloorTracker key={repo.tracker?.kind === 'jira' ? repo.tracker.project : 'github'} repo={repo} />
       {others.length > 0 && (
         <div className="row wrap links">
           <span className="muted small">🔗 Agents here may read:</span>
@@ -571,7 +574,7 @@ function IssuesTab({ initialRepo }: { initialRepo?: string }) {
               <div key={i.number} className="repo-row">
                 <div>
                   <a href={i.url} target="_blank" rel="noreferrer">
-                    #{i.number}
+                    {issueRef(repo.tracker, i.number)}
                   </a>{' '}
                   {i.title}
                   {i.labels.length > 0 && <div className="muted small">{i.labels.join(', ')}</div>}
@@ -583,7 +586,7 @@ function IssuesTab({ initialRepo }: { initialRepo?: string }) {
                       {holder.name}
                     </span>
                   ) : (
-                    <select value="" onChange={(e) => e.target.value && void attempt(() => api.assign(e.target.value, i.number))} aria-label={`Assign issue #${i.number}`}>
+                    <select value="" onChange={(e) => e.target.value && void attempt(() => api.assign(e.target.value, i.number))} aria-label={`Assign issue ${issueRef(repo.tracker, i.number)}`}>
                       <option value="">Assign…</option>
                       {agents
                         .filter((a) => a.role !== 'ceo' && a.status !== 'working' && a.status !== 'preparing')
@@ -596,12 +599,12 @@ function IssuesTab({ initialRepo }: { initialRepo?: string }) {
                   )}
                   <button
                     className="btn btn-small btn-ghost"
-                    title="Close it on GitHub as not planned"
+                    title={`Close it on ${trackerName(repo.tracker)} as not planned`}
                     onClick={() =>
                       void confirmDialog({
                         tone: 'danger',
-                        title: `Close #${i.number}?`,
-                        body: `“${i.title}” will be closed on GitHub as not planned${holder ? `, and ${holder.name} stops working on it` : ''}.`,
+                        title: `Close ${issueRef(repo.tracker, i.number)}?`,
+                        body: `“${i.title}” will be closed on ${trackerName(repo.tracker)} as not planned${holder ? `, and ${holder.name} stops working on it` : ''}.`,
                         confirm: 'Close issue',
                       }).then((ok) => ok && attempt(() => api.closeIssue(repo.id, i.number)))
                     }
@@ -803,6 +806,7 @@ function SettingsTab() {
       </div>
       <ProfileSettings />
       <CloudSettings />
+      <JiraSettings />
       <VoiceSettings />
       <OutsideSettings />
       <NotifySettings />

@@ -87,6 +87,7 @@ More in [How it works](docs/how-it-works.md#agents-terminals).
 - **Visitors**: anyone else with the office open (another tab, a colleague) walks around in it as a visitor, and you see them. Hold `T` to emote and press `X` (or middle-click) to point something out. Your name, colour and whether others see you are in Settings → Profile.
 - **Voice**: hear the CEO's messages read aloud (your browser's voice, or ElevenLabs with your own key), and talk instead of typing: hold the 🎙️ or `V` in any message box. See [Voice messages](docs/voice.md).
 - **Pocket mode**: on a phone, the office opens as a 2D app with the pipeline, the CEO chat, the Kanban, the team and approvals. It installs on your home screen and can notify you when something needs you. See [The office in your pocket](docs/pocket.md).
+- **Jira**: a floor can take its issues from a Jira project instead of GitHub's issues. See [Issues from Jira](docs/jira.md).
 - **Time-lapse**: watch the day (or just what happened while you were away) replay in the office at up to 600×, from the manager's console or the screen in the lobby.
 - **Photo mode**: `K` freezes the office and hands you a camera to fly, with filters, shots, clips and instant replay.
 - **Accessibility**: captions for the office's sounds, colour-blind-safe status colours and shapes, motion comfort, UI scale, a readable font, high contrast, and a list view of each floor for anyone who can't use the 3D view (Settings → Accessibility).
@@ -161,6 +162,7 @@ Running it from a clone of this repo (`npm start`)? Then the office updates itse
 - [Cloud agents](docs/cloud.md): agents in Upstash Boxes that keep working while the office is closed: setup, sign-in, costs and limits
 - [The office in your pocket](docs/pocket.md): pocket mode on your phone, installing the app, notifications (desktop, push, ntfy) and reaching the office safely from your phone
 - [Voice messages](docs/voice.md): the CEO's messages read aloud, ElevenLabs voices and talking instead of typing
+- [Issues from Jira](docs/jira.md): a floor that takes its issues from a Jira project while its code stays on GitHub
 - [Contributing](CONTRIBUTING.md): run it from source, tests, architecture and publishing
 
 ## License

@@ -4,6 +4,13 @@ import { branchIssue, issueTaken, issuesResolvedBy, RECENT_MERGE_MS, type ClaimA
 const NOW = Date.parse('2026-10-04T12:00:00Z');
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const pull = (p: Partial<ClaimPull>): ClaimPull => ({ state: 'OPEN', headRefName: 'feature', closesIssues: [], mergedAt: null, ...p });
+describe('a PR made for another tracker', () => {
+  it('resolves nothing, whatever its branch says', () => {
+    expect(issuesResolvedBy({ headRefName: 'swarm/issue-3-ada', closesIssues: [], otherTracker: true })).toEqual([]);
+    expect(issueTaken(3, [], [pull({ headRefName: 'swarm/issue-3-ada', state: 'MERGED', mergedAt: ago(60_000), otherTracker: true })], NOW)).toBe(false);
+  });
+});
+
 const dev = (a: Partial<ClaimAgent>): ClaimAgent => ({ role: 'agent', task: 'issue', issueNumber: null, status: 'working', ...a });
 
 describe('branchIssue', () => {

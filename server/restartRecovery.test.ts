@@ -65,6 +65,9 @@ describe('resumeNote', () => {
     expect(resumeNote(issue)).toContain('git push -u origin swarm/issue-12-ada');
     expect(resumeNote(issue)).toContain('"Closes #12"');
     expect(resumeNote({ ...issue, prNumber: 50 })).toContain('to update PR #50');
+    const jira = resumeNote(issue, null, { kind: 'jira', project: 'RT' });
+    expect(jira).toContain('working on issue RT-12');
+    expect(jira).toContain('"Resolves RT-12"');
   });
 
   it('falls back to "carry on" for anything else', () => {

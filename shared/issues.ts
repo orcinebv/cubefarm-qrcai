@@ -1,4 +1,19 @@
 // Issue conventions shared by the server's scheduler and the client's whiteboard.
+import type { IssueTrackerConfig } from './types.ts';
+
+/** How people name a floor's issue n: #12 on GitHub, RT-12 in Jira project RT. */
+export function issueRef(tracker: IssueTrackerConfig | undefined, n: number | string | null) {
+  const num = n ?? '?';
+  return tracker?.kind === 'jira' ? `${tracker.project}-${num}` : `#${num}`;
+}
+
+/** Where a floor's issues live, for people: GitHub or Jira. */
+export const trackerName = (tracker: IssueTrackerConfig | undefined) => (tracker?.kind === 'jira' ? 'Jira' : 'GitHub');
+
+/** The line a PR body carries for its issue: GitHub's closing keyword, or the Jira key (GitHub must not link a #n there). */
+export function resolvesLine(tracker: IssueTrackerConfig | undefined, n: number | string) {
+  return tracker?.kind === 'jira' ? `Resolves ${issueRef(tracker, n)}` : `Closes #${n}`;
+}
 
 /** Open issues this issue waits for, from "Depends on #3" / "Blocked by #4, #5" in its body. */
 export function blockers(body: string, open: Set<number>) {
@@ -10,9 +25,9 @@ export function blockers(body: string, open: Set<number>) {
 }
 
 /** Why an issue that waits for others can't start yet (the server's refusal and the whiteboard's warning say the same). */
-export function waitsMessage(issue: number, waits: number[]) {
-  const list = waits.map((n) => `#${n}`).join(', ');
-  return `#${issue} waits for ${list}: it can start once ${waits.length === 1 ? 'that is' : 'those are'} closed`;
+export function waitsMessage(issue: number, waits: number[], tracker?: IssueTrackerConfig) {
+  const list = waits.map((n) => issueRef(tracker, n)).join(', ');
+  return `${issueRef(tracker, issue)} waits for ${list}: it can start once ${waits.length === 1 ? 'that is' : 'those are'} closed`;
 }
 
 const DEPENDENCY = /\b(?:depends\s+on|blocked\s+by)\s*:?\s*(?:#\d+(?:\s*(?:,|and|&)\s*)?)+/gi;

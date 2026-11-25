@@ -55,6 +55,18 @@ export interface PullInfo {
   issueCreatedAt?: string | null; // when the issue it closes was filed, as far as the office knows (the whiteboard's issue → merge time)
   /** GitHub's check runs on the head commit once all have finished: how long they took (first start to last finish) and when they finished. */
   checkRun?: { ms: number; doneAt: number } | null;
+  /** Made while the floor took its issues from another tracker: it resolves none of the floor's issues now. */
+  otherTracker?: true;
+}
+
+/** Where a floor's issues live: GitHub's issues, or one Jira project (its keys' numbers are the floor's issue numbers). */
+export type IssueTrackerConfig = { kind: 'github' } | { kind: 'jira'; project: string };
+
+/** The office's Jira account (Settings → Jira): the site and email; the API token never leaves the server. */
+export interface JiraView {
+  configured: boolean;
+  baseUrl: string;
+  email: string;
 }
 
 export interface RepoView {
@@ -67,6 +79,7 @@ export interface RepoView {
   color: string; // accent color for the floor
   autoAssign: boolean;
   autoMerge: boolean; // PRs merge themselves once QA passes and GitHub's checks are green
+  tracker: IssueTrackerConfig;
   folderSync: string | null; // how the floor's main checkout stands against GitHub: "in sync", "updated to abc1234", "2 behind: local changes" …
   browserTesting: boolean;
   links: string[]; // ids of related repos this floor's agents can read for context
@@ -256,6 +269,8 @@ export interface AgentView {
   status: AgentStatus;
   issueNumber: number | null; // the issue being built, or the one the PR under test or fix closes
   issueTitle: string | null; // the issue's title, or the PR's while testing or fixing it
+  /** How their floor names issueNumber when it isn't "#N": RT-12 on a floor on Jira project RT. */
+  issueRef?: string;
   branch: string | null;
   prNumber: number | null; // the PR they opened, are testing or are fixing
   prUrl: string | null;
@@ -620,6 +635,7 @@ export interface WorldSnapshot {
   clis: CliView[];
   voiceKeySet: boolean; // an ElevenLabs key is saved (the key itself never leaves the server)
   voiceKeyHint: string; // its last 4 characters, '' when none
+  jira: JiraView;
   voiceCache: VoiceCacheView;
   weather: WeatherView; // the real local weather's place and latest reading (Settings → Weather)
   ticker?: TickerItem[]; // the floors' recent ticker lines, oldest first
@@ -664,6 +680,7 @@ export type ServerEvent =
   | { type: 'doctor'; doctor: DoctorFinding[] }
   | { type: 'clis'; clis: CliView[] }
   | { type: 'voiceKey'; voiceKeySet: boolean; voiceKeyHint: string }
+  | { type: 'jira'; jira: JiraView }
   | { type: 'voiceCache'; voiceCache: VoiceCacheView }
   | { type: 'weather'; weather: WeatherView }
   | { type: 'ticker'; item: TickerItem }

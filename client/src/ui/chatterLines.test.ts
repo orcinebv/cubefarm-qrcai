@@ -123,6 +123,11 @@ describe('fill', () => {
     expect(fill('Hi {manager}', { manager: '' })).toBeNull();
     expect(fill('No blanks', {})).toBe('No blanks');
   });
+
+  it("drops the # before an issue that names itself (a Jira key)", () => {
+    expect(fill('Starting #{issue} now', { issue: 'RT-12' })).toBe('Starting RT-12 now');
+    expect(fill('Starting #{issue} now', { issue: 12 })).toBe('Starting #12 now');
+  });
 });
 
 describe('reading the log', () => {

@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard } from '../store';
 import { confirmDialog } from './Confirm';
+import { trackerName } from '../../../shared/issues';
+import { cardLabel } from '../world/whiteboard';
 import { Panel } from './Panel';
 
 /** Who has the card; "QA" while they're testing it. */
@@ -17,6 +19,7 @@ function AgentChip({ agent, card }: { agent?: Agent; card: KanbanCard }) {
 }
 
 export function IssueForm({ repoId, agents, onDone }: { repoId: string; agents: Agent[]; onDone?: () => void }) {
+  const tracker = useStore((s) => s.repos.find((r) => r.id === repoId)?.tracker);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [assignTo, setAssignTo] = useState('');
@@ -54,7 +57,7 @@ export function IssueForm({ repoId, agents, onDone }: { repoId: string; agents: 
           ))}
         </select>
         <button className="btn btn-good" disabled={busy || !title.trim()}>
-          {busy ? 'Filing…' : 'File issue on GitHub'}
+          {busy ? 'Filing…' : `File issue on ${trackerName(tracker)}`}
         </button>
       </div>
     </form>
@@ -185,10 +188,10 @@ export function KanbanView({ repoId, embedded }: { repoId: string; embedded?: bo
             <div className="kcard-title">
               {c.url ? (
                 <a href={c.url} target="_blank" rel="noreferrer">
-                  {c.prNumber ? 'PR ' : ''}#{c.number}
+                  {cardLabel(c)}
                 </a>
               ) : (
-                <b>#{c.number}</b>
+                <b>{cardLabel(c)}</b>
               )}{' '}
               {c.title}
             </div>

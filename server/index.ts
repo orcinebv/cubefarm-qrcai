@@ -113,6 +113,7 @@ app.post(
 );
 app.patch('/api/repos/:repo', route((req) => swarm.updateRepo(repoId(req), req.body ?? {})));
 app.post('/api/repos/:repo/pause', route((req) => swarm.pauseFloor(repoId(req))));
+app.put('/api/repos/:repo/tracker', route((req) => swarm.setTracker(repoId(req), req.body)));
 app.delete('/api/repos/:repo', route((req) => swarm.disconnectRepo(repoId(req))));
 app.post('/api/repos/:repo/sync', route((req) => swarm.syncRepo(repoId(req))));
 app.post('/api/repos/:repo/sync-folder', route((req) => swarm.syncFolderNow(repoId(req))));
@@ -214,6 +215,8 @@ const sendAudio = (res: Response, audio: Buffer, cache = 'private, max-age=3600'
   res.setHeader('Cache-Control', cache);
   res.end(audio);
 };
+// Jira (Settings → Jira): the API token goes in and never comes back out.
+app.put('/api/jira', route((req) => swarm.setJira(req.body)));
 app.put('/api/voice/key', route((req) => swarm.voice.setKey(parse(z.object({ key: z.string().max(400) }), req.body).key)));
 // Settings → Cloud agents (docs/cloud.md): keys and tokens go in, never come back out.
 app.put('/api/cloud/key', route((req) => swarm.setCloudKey(parse(z.object({ key: z.string().max(400) }), req.body).key)));

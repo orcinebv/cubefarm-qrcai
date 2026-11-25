@@ -149,6 +149,15 @@ describe('mission control in the store', () => {
     expect(notes({ state: 'paused' })).toEqual(['⏸ paused', '⏳ after #1', '⏸ paused · bug']);
     expect(notes({ state: 'pacing' }, false)).toEqual([undefined, '⏳ after #1', 'bug']); // nothing starts on its own there anyway
   });
+
+  it("names a Jira floor's issues by their keys", () => {
+    const issue = (number: number, body = '') => ({ number, title: 't', body, url: '', labels: [], createdAt: '' }) as IssueInfo;
+    const r = { ...repo(1), issues: [issue(1), issue(2, 'Depends on #1')], autoAssign: false, tracker: { kind: 'jira', project: 'RT' } } as RepoView;
+    expect(kanbanFor(r, [], {}).backlog.map((c) => [c.ref, c.note])).toEqual([
+      ['RT-1', undefined],
+      ['RT-2', '⏳ after RT-1'],
+    ]);
+  });
 });
 
 describe('kanbanFor: In progress', () => {

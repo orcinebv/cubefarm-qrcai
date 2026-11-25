@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blockers, holdUps, setDependsOn, waitsMessage } from './issues.ts';
+import { blockers, holdUps, issueRef, resolvesLine, setDependsOn, trackerName, waitsMessage } from './issues.ts';
 
 const open = (...n: number[]) => new Set(n);
 
@@ -108,5 +108,17 @@ describe('waitsMessage', () => {
   it('names what the issue waits for', () => {
     expect(waitsMessage(12, [10])).toBe('#12 waits for #10: it can start once that is closed');
     expect(waitsMessage(12, [10, 11])).toBe('#12 waits for #10, #11: it can start once those are closed');
+  });
+});
+
+describe('issueRef and resolvesLine', () => {
+  it('name an issue the way its tracker does', () => {
+    expect(issueRef(undefined, 12)).toBe('#12');
+    expect(issueRef({ kind: 'jira', project: 'RT' }, 12)).toBe('RT-12');
+    expect(resolvesLine({ kind: 'github' }, 12)).toBe('Closes #12');
+    expect(resolvesLine({ kind: 'jira', project: 'RT' }, 12)).toBe('Resolves RT-12');
+    expect(issueRef(undefined, null)).toBe('#?');
+    expect(trackerName({ kind: 'jira', project: 'RT' })).toBe('Jira');
+    expect(waitsMessage(3, [1, 2], { kind: 'jira', project: 'RT' })).toBe('RT-3 waits for RT-1, RT-2: it can start once those are closed');
   });
 });

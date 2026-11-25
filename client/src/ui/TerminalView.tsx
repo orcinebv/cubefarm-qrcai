@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CareerCard } from './CareerCard';
 import { api } from '../api';
+import { agentIssue } from '../issueRefs';
 import { isBusy, kanbanFor, agentsOnRepo, useStore } from '../store';
 import { AgentSetup } from './AgentSettings';
 import { confirmDialog } from './Confirm';
@@ -102,7 +103,9 @@ export function TerminalView({ agentId }: { agentId: string }) {
   };
   const working = isBusy(agent);
   const cli = workerCli(agent, settings);
-  const issueUrl = agent.issueNumber ? `https://github.com/${repo.fullName}/issues/${agent.issueNumber}` : null;
+  const issueUrl = agent.issueNumber
+    ? (repo.issues.find((i) => i.number === agent.issueNumber)?.url ?? (repo.tracker?.kind === 'jira' ? null : `https://github.com/${repo.fullName}/issues/${agent.issueNumber}`))
+    : null;
   const canMessage = working || (agent.task !== 'qa' && !!agent.branch && agent.status !== 'idle');
   const qaRec = agent.prNumber ? qaRecords[`${repo.id}#${agent.prNumber}`] : undefined;
   const signIn = signInFor(agent, settings);
@@ -165,7 +168,7 @@ export function TerminalView({ agentId }: { agentId: string }) {
           </a>
         ) : agent.issueNumber && agent.status !== 'idle' ? (
           <a href={issueUrl!} target="_blank" rel="noreferrer">
-            Issue #{agent.issueNumber}: {agent.issueTitle}
+            Issue {agentIssue(agent)}: {agent.issueTitle}
           </a>
         ) : (
           <span className="muted">Nothing assigned</span>
@@ -294,7 +297,7 @@ export function TerminalView({ agentId }: { agentId: string }) {
                     <optgroup key={kind} label={kind === 'qa' ? 'Pull requests to test' : 'Issues to build'}>
                       {group.map((c) => (
                         <option key={c.key} value={c.key}>
-                          {kind === 'qa' ? 'PR ' : ''}#{c.number} {c.title}
+                          {c.ref} {c.title}
                         </option>
                       ))}
                     </optgroup>

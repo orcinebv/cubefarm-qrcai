@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { blockers } from '../../../shared/issues';
+import { blockers, issueRef, trackerName } from '../../../shared/issues';
 import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard } from '../store';
 import { elapsedLabel } from '../qaCard';
 import { bodyExcerpt, cardLabel, canPeel, locateCard } from '../world/whiteboard';
@@ -55,6 +55,7 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
   const waiters = issue ? repo.issues.filter((i) => blockers(i.body, open).includes(issue.number)).map((i) => i.number) : [];
   const excerpt = issue ? bodyExcerpt(issue.body) : null;
   const url = card.url ?? pull?.url ?? issue?.url;
+  const ref = (n: number) => issueRef(repo.tracker, n);
 
   return (
     <Panel
@@ -69,8 +70,12 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
       <div className="cardview-tags">
         <span className="pill">{COLUMN[col]}</span>
         {card.note && <span className={`pill ${card.tone ? `cardview-${card.tone}` : ''}`}>{card.note}</span>}
-        {waits.length > 0 && <span className="pill cardview-warn">⏳ waits for #{waits.join(', #')}</span>}
-        {waiters.length > 0 && <span className="pill">🔗 #{waiters.join(', #')} wait{waiters.length === 1 ? 's' : ''} for this</span>}
+        {waits.length > 0 && <span className="pill cardview-warn">⏳ waits for {waits.map(ref).join(', ')}</span>}
+        {waiters.length > 0 && (
+          <span className="pill">
+            🔗 {waiters.map(ref).join(', ')} wait{waiters.length === 1 ? 's' : ''} for this
+          </span>
+        )}
         {issue?.labels.map((l) => (
           <span key={l} className="pill cardview-label">
             {l}
@@ -82,7 +87,7 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
 
       {pull && issue && (
         <h4 className="cardview-h">
-          Closes #{issue.number}: {issue.title}
+          Closes {ref(issue.number)}: {issue.title}
         </h4>
       )}
       {excerpt?.text ? (
@@ -99,7 +104,7 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
       <div className="cardview-foot">
         {url && (
           <a href={url} target="_blank" rel="noreferrer">
-            Open {cardLabel(card)} on GitHub ↗
+            Open {cardLabel(card)} on {card.prNumber ? 'GitHub' : trackerName(repo.tracker)} ↗
           </a>
         )}
         {card.qa?.commentUrl && (

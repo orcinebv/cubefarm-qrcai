@@ -16,6 +16,7 @@ export interface KnownPull {
   state: PullState;
   headRefName: string;
   closesIssues: number[];
+  otherTracker?: true; // made for the floor's previous issue tracker (issueTracker.ts linkPull)
 }
 
 /** A PR the office learned is closed or merged, and when. */

@@ -4,6 +4,7 @@
 // the evening, sends idle people home and brings them back in the morning with a coffee. In the lobby it only sees
 // the CEO off on their walks. Everything it moved is put back when the floor goes.
 
+import { issueRef } from '../../../shared/issues';
 import { CEO_ID, type AgentStatus, type RepoView } from '../../../shared/types';
 import { dayPart, standupLine } from '../../../shared/speech';
 import { kanbanFor, useStore, type Agent } from '../store';
@@ -260,7 +261,7 @@ export class OfficeRitualRunner {
     if (!this.first) {
       const st = this.standup;
       for (const n of fresh) {
-        this.note(`issue #${n} is new`);
+        this.note(`issue ${issueRef(this.repo.tracker, n)} is new`);
         // filed while the CEO is still on the way to the board: it's in this stand-up too
         if (st && (st.stage === 'coming' || st.stage === 'line')) {
           st.keys.push(`i-${n}`);

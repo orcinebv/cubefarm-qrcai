@@ -1,6 +1,7 @@
 // Pocket mode's reading of the office state: each floor's pipeline, what the manager can do with an agent (the same
 // as in their terminal panel), and what's waiting on the manager. Pure, so it's tested without a browser.
 import type { HireRequestView, QaView, RepoView } from '../../../shared/types';
+import { agentIssue } from '../issueRefs';
 import { needsManager } from '../qaCard';
 import type { Agent, KanbanColumns } from '../store';
 
@@ -40,6 +41,7 @@ export interface AssignChoice {
   key: string; // the Kanban card's
   kind: 'issue' | 'qa';
   number: number;
+  ref: string; // PR #7, or the issue as its floor names it (#12, RT-12)
   title: string;
 }
 
@@ -48,17 +50,17 @@ export function assignChoices(cols: KanbanColumns | null): AssignChoice[] {
   if (!cols) return [];
   const testable = cols.qa.filter((c) => !c.qa || c.qa.status === 'needs-human' || c.qa.status === 'queued');
   return [
-    ...cols.backlog.map((c) => ({ key: c.key, kind: 'issue' as const, number: c.number, title: c.title })),
-    ...testable.map((c) => ({ key: c.key, kind: 'qa' as const, number: c.number, title: c.title })),
+    ...cols.backlog.map((c) => ({ key: c.key, kind: 'issue' as const, number: c.number, ref: c.ref ?? `#${c.number}`, title: c.title })),
+    ...testable.map((c) => ({ key: c.key, kind: 'qa' as const, number: c.number, ref: `PR #${c.number}`, title: c.title })),
   ];
 }
 
 /** One short line on what they're doing. */
-export function doing(a: Pick<Agent, 'status' | 'task' | 'issueNumber' | 'issueTitle' | 'prNumber'>): string {
+export function doing(a: Pick<Agent, 'status' | 'task' | 'issueNumber' | 'issueRef' | 'issueTitle' | 'prNumber'>): string {
   if (a.status === 'idle') return 'Free';
   if (a.task === 'qa') return `Testing PR #${a.prNumber ?? '?'}${a.issueTitle ? `: ${a.issueTitle}` : ''}`;
   if (a.task === 'fix') return `Fixing PR #${a.prNumber ?? '?'}${a.issueTitle ? `: ${a.issueTitle}` : ''}`;
-  if (a.issueNumber != null) return `#${a.issueNumber}${a.issueTitle ? ` ${a.issueTitle}` : ''}`;
+  if (a.issueNumber != null) return `${agentIssue(a)}${a.issueTitle ? ` ${a.issueTitle}` : ''}`;
   return a.status === 'done' ? 'Finished' : '';
 }
 

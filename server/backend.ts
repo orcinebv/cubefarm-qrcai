@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import path from 'node:path';
 import * as github from './github.ts';
 import * as workspace from './workspace.ts';
 import { startSession, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
@@ -17,6 +18,8 @@ import { openMeteo, type WeatherApi } from './weather.ts';
 import type { AgentTerminal } from './terminal.ts';
 import type { OpsHistory } from './metrics.ts';
 import type { UsageWarning } from './pacing.ts';
+import { realJira, type JiraBackend } from './jiraTracker.ts';
+import { HOME_DIR } from './config.ts';
 import type { CliView, GhRepoSummary, IssueInfo, PullInfo } from '../shared/types.ts';
 
 /** Everything the swarm needs from the outside world. The demo backend fakes all of it. */
@@ -98,6 +101,8 @@ export interface Backend {
   notify: NotifyTransport;
   /** Cloud agents (docs/cloud.md): Upstash's Box API (the demo's is fake), and picking their CLIs up after a restart. */
   cloud: CloudBackend;
+  /** Jira, for floors whose issues live in a Jira project (jiraTracker.ts); the demo's is fake. */
+  jira: JiraBackend;
   /** The demo only: a made-up past week for mission control, so a fresh demo office has numbers from the start. */
   seedOps?(repos: string[], now: number): OpsHistory;
   /** The demo only: how many agents a fresh demo office hires on floor `floor`. */
@@ -204,4 +209,5 @@ export const realBackend: Backend = {
   weather: openMeteo,
   notify: httpTransport,
   cloud: realCloud,
+  jira: realJira(path.join(HOME_DIR, 'secrets.json')),
 };

@@ -5062,3 +5062,9 @@ html[data-high-contrast] :is(button, a, input, select, textarea, summary, [tabin
   outline-offset: 2px;
   box-shadow: 0 0 0 6px #ffe066;
 }
+
+/* A floor's Jira project key (TrackerSettings.tsx) */
+.tracker-project {
+  width: 8em;
+  text-transform: uppercase;
+}
