@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { JiraError } from './jiraTools.ts';
-import { depsFromJira, depsToJira, jiraTracker, keyNumber, pickCloseTransition, pickIssueType, type JiraCall, type JiraTransition } from './jiraTracker.ts';
+import { depsFromJira, depsToJira, jiraTracker, keyNumber, pickCloseTransition, pickIssueType, pickStageTransition, flattenStatuses, type JiraCall, type JiraTransition } from './jiraTracker.ts';
 
 const BASE = 'https://acme.atlassian.net';
 const done = (id: string, name: string): JiraTransition => ({ id, name, to: { name, statusCategory: { key: 'done' } } });
@@ -46,6 +46,51 @@ describe('pickCloseTransition', () => {
   it('falls back to any Done transition, and to none when there is none', () => {
     expect(pickCloseTransition([done('31', 'Done')], 'not planned')?.id).toBe('31');
     expect(pickCloseTransition([step('11', 'Start')], 'completed')).toBeNull();
+  });
+});
+
+describe('pickStageTransition', () => {
+  const todo = { name: 'To Do', statusCategory: { key: 'new' } };
+  const doing = { name: 'In Progress', statusCategory: { key: 'indeterminate' } };
+  const ts = [step('41', 'In Review'), step('11', 'In Progress'), done('31', 'Done')];
+  it('starts an issue into In Progress, and moves its PR into a review-like status', () => {
+    expect(pickStageTransition(todo, ts, 'progress')?.id).toBe('11');
+    expect(pickStageTransition(doing, ts, 'qa')?.id).toBe('41');
+    expect(pickStageTransition(todo, [step('51', 'Code review'), step('52', 'Doing')], 'progress')?.id).toBe('52');
+  });
+  it("leaves it be when it's done, already there or further along, or the workflow has no review status", () => {
+    expect(pickStageTransition({ name: 'Done', statusCategory: { key: 'done' } }, ts, 'progress')).toBeNull();
+    expect(pickStageTransition(doing, ts, 'progress')).toBeNull();
+    expect(pickStageTransition({ name: 'In Review', statusCategory: { key: 'indeterminate' } }, ts, 'progress')).toBeNull();
+    expect(pickStageTransition({ name: 'In Review', statusCategory: { key: 'indeterminate' } }, ts, 'qa')).toBeNull();
+    expect(pickStageTransition(doing, [step('11', 'In Progress'), done('31', 'Done')], 'qa')).toBeNull();
+  });
+});
+
+describe('pickStageTransition with lanes', () => {
+  const doing = { name: 'Doing', statusCategory: { key: 'indeterminate' } };
+  const ts = [step('41', 'Peer check'), step('42', 'Deployable'), step('11', 'Doing'), done('31', 'Shipped'), done('32', 'Done')];
+  const lanes = { progress: 'Doing', qa: 'Peer check', ready: 'Deployable', merged: 'Shipped' };
+  it("moves into the lane's own status, never back", () => {
+    expect(pickStageTransition(doing, ts, 'qa', lanes)?.id).toBe('41');
+    expect(pickStageTransition({ name: 'Peer check', statusCategory: { key: 'indeterminate' } }, ts, 'ready', lanes)?.id).toBe('42');
+    expect(pickStageTransition({ name: 'Deployable', statusCategory: { key: 'indeterminate' } }, ts, 'qa', lanes)).toBeNull();
+    expect(pickStageTransition(doing, ts, 'ready')).toBeNull(); // no lane, no guess
+  });
+  it("closes into the Merged lane's status", () => {
+    expect(pickCloseTransition(ts, 'completed', 'Shipped')?.id).toBe('31');
+    expect(pickCloseTransition(ts, 'completed', 'Gone')?.id).toBe('31');
+  });
+});
+
+describe('flattenStatuses', () => {
+  it("lists a project's statuses once each, to-do first and done last", () => {
+    const st = (name: string, key: string) => ({ name, statusCategory: { key } });
+    expect(flattenStatuses([{ statuses: [st('Done', 'done'), st('To Do', 'new')] }, { statuses: [st('In Progress', 'indeterminate'), st('done', 'done')] }])).toEqual([
+      { name: 'To Do', category: 'new' },
+      { name: 'In Progress', category: 'indeterminate' },
+      { name: 'Done', category: 'done' },
+    ]);
   });
 });
 

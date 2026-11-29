@@ -21,7 +21,7 @@ import { fixGoesTo, pickTester, PREP_HOLD_MS, prepFailure, prepHeld, type PrepSt
 import { HttpError } from './httpError.ts';
 import { IssueAges } from './issueAges.ts';
 import { issuesResolvedBy, issueTaken } from './issueClaims.ts';
-import { issueNumberOf, linkPull, parseTrackerConfig, trackerFor, type IssueTracker } from './issueTracker.ts';
+import { issueNumberOf, linkPull, parseTrackerConfig, trackerFor, type IssueStage, type IssueTracker } from './issueTracker.ts';
 import { jiraSiteUrl, jiraViewOf } from './jiraTracker.ts';
 import { mergeSecrets, readSecrets } from './secrets.ts';
 import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeStep } from './mergeGate.ts';
@@ -68,6 +68,7 @@ import { effectiveModel } from '../shared/models.ts';
 import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS, weatherSettings, worldEventSettings } from '../shared/outside.ts';
 import { DEFAULT_THEME_SETTINGS, dueGreeting, themeSettings } from '../shared/themes.ts';
 import { CEO_ID, DEFAULT_DOG_NAME, DEFAULT_MAX_AGENTS, FLOOR_SEATS, INSTALL_STEP } from '../shared/types.ts';
+import { effectiveLanes, type JiraStatus } from '../shared/lanes.ts';
 import type {
   AgentActivity,
   AgentCli,
@@ -264,6 +265,8 @@ interface RepoRuntime {
   folderSync: string | null;
   merging: boolean;
   closedIssues: Map<number, number>; // issues the office learned are closed, and when (closeCleanup.ts)
+  jiraStatuses?: JiraStatus[]; // a Jira floor's workflow statuses, for its lanes
+  jiraStatusesAt?: number; // when they were read
   closedPulls: Map<number, LearnedPull>; // PRs it learned are closed or merged
   openAt: Map<string, number>; // `issue#<n>` / `pr#<n>` -> when GitHub said one the sync doesn't list is open
 }
@@ -350,6 +353,8 @@ const FULL_HOUSE = 4;
 // Mission control's numbers are recomputed after these events (debounced), and every half minute for the clock's sake.
 const OPS_EVENTS = new Set<ServerEvent['type']>(['repo', 'repoRemoved', 'agent', 'agentRemoved', 'qa', 'qaRemoved', 'ceo']);
 const OPS_TICK_MS = 30_000;
+// How often a Jira floor's workflow statuses (its lanes' names) are read again.
+const STATUSES_TTL_MS = 30 * 60_000;
 // How often the watchdog looks for stuck work (watchdog.ts).
 const WATCHDOG_MS = 60_000;
 const oneLine = (err: unknown) => (err instanceof Error ? err.message : String(err)).split(/\r?\n/)[0].slice(0, 200);
@@ -1045,6 +1050,7 @@ export class Swarm {
       autoAssign: r.autoAssign,
       autoMerge: r.autoMerge,
       tracker: r.tracker,
+      ...(r.tracker.kind === 'jira' ? { jiraStatuses: rt.jiraStatuses ?? [] } : {}), // [] until read: a patch replaces the old project's
       folderSync: rt.folderSync,
       browserTesting: r.browserTesting,
       links: r.links,
@@ -1256,8 +1262,11 @@ export class Swarm {
 
   private setQa(rec: QaRecord, patch: Partial<QaRecord>) {
     const told = rec.status === 'needs-human' && rec.escalated;
+    const was = rec.status;
     Object.assign(rec, patch, { updatedAt: Date.now() });
     if (!this.state.qa.includes(rec)) return; // it left QA (its PR closed) while a session on it was still wrapping up
+    const repo = this.state.repos.find((r) => r.id === rec.repoId);
+    if (repo && rec.issueNumber != null && rec.status === 'passed' && was !== 'passed') this.moveIssue(repo, rec.issueNumber, 'ready');
     if (rec.status !== 'needs-human') rec.escalated = false;
     else this.ledger({ kind: 'needs-human', repoId: rec.repoId, pr: rec.prNumber });
     this.broadcast({ type: 'qa', qa: this.qaView(rec) });
@@ -1323,9 +1332,31 @@ export class Swarm {
     return r;
   }
 
+  /** Show the office's work on an issue in its tracker (a Jira floor's statuses). Best effort: it never holds the work up. */
+  private moveIssue(repo: PersistedRepo, n: number, stage: IssueStage) {
+    void this.issues(repo)
+      .moveIssue(n, stage)
+      .catch((err) => console.warn(`could not move ${issueRef(repo.tracker, n)} on ${repo.fullName} to ${stage}: ${oneLine(err)}`));
+  }
+
+  /** A Jira floor's workflow statuses, for its lanes: read now and then, since workflows rarely change. */
+  private async readStatuses(repo: PersistedRepo, rt: RepoRuntime) {
+    rt.jiraStatusesAt = Date.now();
+    const tracker = repo.tracker;
+    try {
+      const statuses = await this.issues(repo).statuses();
+      if (repo.tracker !== tracker && (repo.tracker.kind !== 'jira' || tracker.kind !== 'jira' || repo.tracker.project !== tracker.project)) return;
+      if (JSON.stringify(statuses) === JSON.stringify(rt.jiraStatuses)) return;
+      rt.jiraStatuses = statuses;
+      this.emitRepo(repo);
+    } catch (err) {
+      console.warn(`could not read the statuses of Jira project ${tracker.kind === 'jira' ? tracker.project : '?'}: ${oneLine(err)}`);
+    }
+  }
+
   /** The floor's issues: every issue read or write goes through its tracker. */
   private issues(repo: PersistedRepo): IssueTracker {
-    return trackerFor(this.backend, repo);
+    return trackerFor(this.backend, repo, effectiveLanes(repo.tracker, this.repoRt.get(repo.id)?.jiraStatuses));
   }
 
   private repoTracker(repoId: string) {
@@ -1602,8 +1633,17 @@ export class Swarm {
     } catch (err) {
       throw new HttpError(400, (err as Error).message);
     }
-    if (next.kind === repo.tracker.kind && (next.kind === 'github' || (repo.tracker.kind === 'jira' && next.project === repo.tracker.project))) return this.repoView(repo);
     const rt = this.repoRt.get(id)!;
+    if (next.kind === 'github' && repo.tracker.kind === 'github') return this.repoView(repo);
+    if (next.kind === 'jira' && repo.tracker.kind === 'jira' && next.project === repo.tracker.project) {
+      // Same project, other lanes: nothing about the issues changes, so a busy floor may do this.
+      if (JSON.stringify(next.lanes ?? {}) === JSON.stringify(repo.tracker.lanes ?? {})) return this.repoView(repo);
+      repo.tracker = next;
+      this.save();
+      this.emitRepo(repo);
+      this.toast('success', `Floor ${repo.floor}'s lanes now follow Jira project ${next.project}'s statuses as you picked.`);
+      return this.repoView(repo);
+    }
     const busy = this.state.agents.filter((a) => a.repoId === id && a.role !== 'ceo' && BUSY.includes(a.status));
     if (busy.length) throw new HttpError(409, `Pause the floor first: ${busy.map((a) => a.name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still working.`);
     const open = rt.pulls.filter((p) => p.state === 'OPEN' && issuesResolvedBy(p).length);
@@ -1622,6 +1662,8 @@ export class Swarm {
     rt.pulls = rt.pulls.map((p) => linkPull(p, next, repo.trackerFromPr));
     for (const [n, p] of rt.closedPulls) rt.closedPulls.set(n, { ...p, closesIssues: [], otherTracker: true });
     rt.issues = [];
+    rt.jiraStatuses = undefined;
+    rt.jiraStatusesAt = undefined;
     rt.closedIssues.clear();
     for (const k of [...rt.openAt.keys()]) if (k.startsWith('issue#')) rt.openAt.delete(k);
     this.state.held = this.state.held.filter((h) => h.repoId !== id);
@@ -1984,6 +2026,7 @@ export class Swarm {
       }
       rt.issues = issues;
       rt.pulls = pulls;
+      if (repo.tracker.kind === 'jira' && Date.now() - (rt.jiraStatusesAt ?? 0) > STATUSES_TTL_MS) void this.readStatuses(repo, rt);
       this.issueAges.learn(repo.id, issues);
       this.issueAges.stamp(repo.id, pulls);
       void this.lookUpIssueAges(repo);
@@ -3045,6 +3088,7 @@ export class Swarm {
       this.learnIssueClosed(repo, issue.number);
       return;
     }
+    this.moveIssue(repo, issue.number, 'progress');
     const desk = await this.prepare(a, repo, {}, branch);
     if (!desk) return;
     const { cwd } = desk;
@@ -3353,6 +3397,7 @@ export class Swarm {
       };
       this.state.qa.push(rec);
       this.setQa(rec, {});
+      if (issueNumber != null) this.moveIssue(repo, issueNumber, 'qa');
     }
     setTimeout(() => this.schedule(), 200);
   }

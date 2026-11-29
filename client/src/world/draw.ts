@@ -1,4 +1,5 @@
 import type { LogLine, PreviewStatus, PreviewView, RepoView } from '../../../shared/types';
+import { effectiveLanes, laneTitle } from '../../../shared/lanes';
 import type { Agent, KanbanCard, KanbanColumns } from '../store';
 import { agentIssue } from '../issueRefs';
 import { testingLabel } from '../qaCard';
@@ -222,12 +223,12 @@ function drawBrowser(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
 
 // ---------- kanban whiteboard ----------
 
-const COLS: { key: keyof KanbanColumns; title: string; chip: string; note: string }[] = [
-  { key: 'backlog', title: '📋 Backlog', chip: '#ffd166', note: '#fff3b0' },
-  { key: 'progress', title: '🔨 In progress', chip: '#4cc9f0', note: '#cfeefd' },
-  { key: 'qa', title: '🔍 In QA', chip: '#ff9f68', note: '#ffe3cf' },
-  { key: 'ready', title: '✅ Ready to merge', chip: '#80ed99', note: '#d8f9df' },
-  { key: 'merged', title: '🎉 Merged', chip: '#c77dff', note: '#eadcff' },
+const COLS: { key: keyof KanbanColumns; chip: string; note: string }[] = [
+  { key: 'backlog', chip: '#ffd166', note: '#fff3b0' },
+  { key: 'progress', chip: '#4cc9f0', note: '#cfeefd' },
+  { key: 'qa', chip: '#ff9f68', note: '#ffe3cf' },
+  { key: 'ready', chip: '#80ed99', note: '#d8f9df' },
+  { key: 'merged', chip: '#c77dff', note: '#eadcff' },
 ];
 
 /** The whiteboard's columns, left to right. */
@@ -332,6 +333,7 @@ export function drawKanban(ctx: CanvasRenderingContext2D, w: number, h: number, 
 
   const top = NOTE.top;
   const now = officeNow(); // a testing card's elapsed time: it only moves on when the board repaints anyway
+  const lanes = effectiveLanes(repo.tracker, repo.jiraStatuses); // a Jira floor's lanes carry its statuses' names
   COLS.forEach((c, ci) => {
     const { x0, colW } = kanbanColumnSpan(ci, w);
     const cards = cols[c.key];
@@ -340,7 +342,7 @@ export function drawKanban(ctx: CanvasRenderingContext2D, w: number, h: number, 
     ctx.fill();
     ctx.fillStyle = '#1f2233';
     ctx.font = `600 30px ${SANS}`;
-    ctx.fillText(`${c.title}  ${cards.length}`, x0 + 30, top + 27);
+    ctx.fillText(fitText(ctx, laneTitle(c.key, lanes), colW - 110) + `  ${cards.length}`, x0 + 30, top + 27);
     if (ci > 0) {
       ctx.strokeStyle = '#d9dbe3';
       ctx.lineWidth = 3;

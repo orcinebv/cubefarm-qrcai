@@ -1,9 +1,11 @@
-// Where a floor's issues live (GitHub's issues or a Jira project), in its card on the Floors tab, and the office's
-// Jira account (site, email, write-only API token) on the Settings tab.
+// Where a floor's issues live (GitHub's issues or a Jira project) and, on a Jira floor, which of its statuses the
+// Kanban's lanes stand for, in its card on the Floors tab; and the office's Jira account (site, email, write-only API
+// token) on the Settings tab.
 import { useId, useState } from 'react';
 import { api } from '../api';
 import { useStore } from '../store';
 import type { RepoView } from '../../../shared/types';
+import { defaultLanes, effectiveLanes, LANES, laneTitle, OFFICE_LANE_NAMES, type LaneMap } from '../../../shared/lanes';
 import { confirmDialog } from './Confirm';
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -68,7 +70,72 @@ export function FloorTracker({ repo }: { repo: RepoView }) {
           {error}
         </div>
       )}
+      {current.kind === 'jira' && !changed && <LanePicker repo={repo} project={current.project} picks={current.lanes ?? {}} />}
     </form>
+  );
+}
+
+/** Which of the project's statuses each Kanban lane stands for: its name on the board, and where the office moves issues. */
+function LanePicker({ repo, project, picks }: { repo: RepoView; project: string; picks: LaneMap }) {
+  const statuses = repo.jiraStatuses ?? [];
+  const defaults = defaultLanes(statuses);
+  const [draft, setDraft] = useState<LaneMap>(picks);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(picks);
+  if (!statuses.length) return <div className="muted small">Reading Jira project {project}'s statuses for the lanes…</div>;
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.setTracker(repo.id, { kind: 'jira', project, lanes: draft });
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <details className="lane-picker">
+      <summary className="muted small">🗂 Lanes follow Jira's statuses</summary>
+      <p className="muted small">Each lane shows its status's name, and the office moves issues there as work goes along.</p>
+      {LANES.map((lane) => (
+        <label key={lane} className="row lane-pick">
+          <span className="small grow">{OFFICE_LANE_NAMES[lane]}</span>
+          <select
+            value={draft[lane] ?? '*'}
+            onChange={(e) => {
+              const next = { ...draft };
+              if (e.target.value === '*') delete next[lane];
+              else next[lane] = e.target.value;
+              setDraft(next);
+            }}
+            aria-label={`Jira status for the ${OFFICE_LANE_NAMES[lane]} lane`}
+          >
+            <option value="*">{defaults[lane] ? `Matched: ${defaults[lane]}` : `Office's own: ${OFFICE_LANE_NAMES[lane]}`}</option>
+            {statuses.filter((st) => (lane === 'merged') === (st.category === 'done')).map((st) => (
+              <option key={st.name} value={st.name}>
+                {st.name}
+              </option>
+            ))}
+            {defaults[lane] && <option value="">Office's own: {OFFICE_LANE_NAMES[lane]}</option>}
+          </select>
+        </label>
+      ))}
+      <div className="row">
+        <span className="muted small grow">Board: {LANES.map((l) => laneTitle(l, effectiveLanes({ kind: 'jira', project, lanes: draft }, statuses))).join(' · ')}</span>
+        {dirty && (
+          <button type="button" className="btn btn-small btn-good" disabled={busy} onClick={() => void save()}>
+            {busy ? 'Saving…' : 'Save lanes'}
+          </button>
+        )}
+      </div>
+      {error && (
+        <div className="term-error small" role="alert">
+          {error}
+        </div>
+      )}
+    </details>
   );
 }
 

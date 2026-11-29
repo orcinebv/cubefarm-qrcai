@@ -4,7 +4,8 @@
 import { readFileSync } from 'node:fs';
 import { fromAdf, toAdf } from './adf.ts';
 import type { IssueInfo, JiraView } from '../shared/types.ts';
-import { unavailableTracker, type IssueTracker } from './issueTracker.ts';
+import { REVIEW_LIKE, type JiraStatus, type LaneMap } from '../shared/lanes.ts';
+import { unavailableTracker, type IssueStage, type IssueTracker } from './issueTracker.ts';
 import { JiraError, jiraCredsFrom, jiraFetch, type JiraCreds } from './jiraTools.ts';
 
 /** One Jira REST call (api/3, path from there); jiraFetch with the manager's credentials, or a fake in tests. */
@@ -23,7 +24,7 @@ interface RawIssue {
     description?: unknown;
     labels?: string[];
     created?: string;
-    status?: { statusCategory?: { key?: string } };
+    status?: { name?: string; statusCategory?: { key?: string } };
   };
 }
 
@@ -49,11 +50,65 @@ export function pickIssueType(types: { id: string; name: string; subtask?: boole
 }
 
 /** The transition that closes an issue: into the Done category, a "won't do"-like one first when it wasn't planned. */
-export function pickCloseTransition(transitions: JiraTransition[], reason: 'completed' | 'not planned'): JiraTransition | null {
+export function pickCloseTransition(transitions: JiraTransition[], reason: 'completed' | 'not planned', merged?: string): JiraTransition | null {
   const done = transitions.filter((t) => t.to?.statusCategory?.key === 'done');
+  const lane = merged && reason === 'completed' ? done.find((t) => t.to?.name?.toLowerCase() === merged.toLowerCase()) : undefined;
+  if (lane) return lane;
   const notPlanned = (t: JiraTransition) => /won'?t|cancel|reject|declin|not planned|abandon/i.test(`${t.name} ${t.to?.name ?? ''}`);
   if (reason === 'not planned') return done.find(notPlanned) ?? done[0] ?? null;
   return done.find((t) => !notPlanned(t)) ?? done[0] ?? null;
+}
+
+const RANK = { progress: 1, qa: 2, ready: 3 } as const;
+
+/** How far along an issue's status is: 0 not started, 1 being built, 2 in review, 3 ready to merge, 4 done. */
+function statusRank(status: { name?: string; statusCategory?: { key?: string } } | undefined, lanes: LaneMap): number {
+  const category = status?.statusCategory?.key;
+  const name = (status?.name ?? '').toLowerCase();
+  if (category === 'done') return 4;
+  const is = (lane: 'progress' | 'qa' | 'ready') => !!lanes[lane] && lanes[lane]!.toLowerCase() === name;
+  if (is('ready')) return 3;
+  if (is('qa') || (category === 'indeterminate' && REVIEW_LIKE.test(name))) return 2;
+  if (is('progress') || category === 'indeterminate') return 1;
+  return 0;
+}
+
+/**
+ * The transition that shows `stage` from an issue's current status, or null to leave it be. Into the lane's status
+ * when the floor has one, else a guess by Jira's categories and names (Ready to merge has no guess). Never out of
+ * Done, never back from a later stage, never to a status the workflow can't reach from here.
+ */
+export function pickStageTransition(
+  status: { name?: string; statusCategory?: { key?: string } } | undefined,
+  transitions: JiraTransition[],
+  stage: IssueStage,
+  lanes: LaneMap = {},
+): JiraTransition | null {
+  if (statusRank(status, lanes) >= RANK[stage]) return null;
+  const target = lanes[stage]?.toLowerCase();
+  if (target) return transitions.find((t) => t.to?.name?.toLowerCase() === target && t.to?.statusCategory?.key !== 'done') ?? null; // only merging closes
+  const working = transitions.filter((t) => t.to?.statusCategory?.key === 'indeterminate');
+  const reviewLike = (t: JiraTransition) => REVIEW_LIKE.test(t.to?.name ?? '');
+  if (stage === 'progress') {
+    const build = working.filter((t) => !reviewLike(t));
+    return build.find((t) => /progress/i.test(`${t.name} ${t.to?.name ?? ''}`)) ?? build[0] ?? null;
+  }
+  if (stage === 'qa') return working.find(reviewLike) ?? null;
+  return null;
+}
+
+/** A project's statuses from Jira's per-issue-type lists, each once, in workflow order. */
+export function flattenStatuses(types: { statuses?: { name?: string; statusCategory?: { key?: string } }[] }[]): JiraStatus[] {
+  const seen = new Map<string, JiraStatus>();
+  for (const t of types) {
+    for (const st of t.statuses ?? []) {
+      const key = st.statusCategory?.key;
+      const category = key === 'done' ? 'done' : key === 'indeterminate' ? 'indeterminate' : 'new';
+      if (st.name && !seen.has(st.name.toLowerCase())) seen.set(st.name.toLowerCase(), { name: st.name, category });
+    }
+  }
+  const order = { new: 0, indeterminate: 1, done: 2 };
+  return [...seen.values()].sort((a, b) => order[a.category] - order[b.category]);
 }
 
 // "Depends on RT-2" in Jira is "Depends on #2" in the office (shared/issues.ts reads #N): bodies are translated both ways.
@@ -91,8 +146,8 @@ export function toIssueInfo(project: string, baseUrl: string, i: RawIssue): Issu
 /** Issue types per project, looked up once: a floor files issues often. */
 const typeCache = new Map<string, { id: string }>();
 
-export function jiraTracker(call: JiraCall, opts: { baseUrl: string; project: string }): IssueTracker {
-  const { baseUrl, project } = opts;
+export function jiraTracker(call: JiraCall, opts: { baseUrl: string; project: string; lanes?: LaneMap }): IssueTracker {
+  const { baseUrl, project, lanes = {} } = opts;
   const path = (n: number, rest = '') => `/issue/${encodeURIComponent(issueKey(project, n))}${rest}`;
 
   const issueType = async () => {
@@ -168,10 +223,21 @@ export function jiraTracker(call: JiraCall, opts: { baseUrl: string; project: st
 
     async closeIssue(n, comment, reason = 'completed') {
       const { transitions } = (await call(path(n, '/transitions'))) as { transitions?: JiraTransition[] };
-      const t = pickCloseTransition(transitions ?? [], reason);
+      const t = pickCloseTransition(transitions ?? [], reason, lanes.merged);
       if (!t) throw new Error(`${issueKey(project, n)} has no transition to a Done status from where it is now`);
       if (comment.trim()) await call(path(n, '/comment'), { method: 'POST', body: { body: toAdf(comment) } });
       await call(path(n, '/transitions'), { method: 'POST', body: { transition: { id: t.id } } });
+    },
+
+    async moveIssue(n, stage) {
+      const i = (await call(path(n, '?fields=status'))) as RawIssue;
+      const { transitions } = (await call(path(n, '/transitions'))) as { transitions?: JiraTransition[] };
+      const t = pickStageTransition(i.fields.status, transitions ?? [], stage, lanes);
+      if (t) await call(path(n, '/transitions'), { method: 'POST', body: { transition: { id: t.id } } });
+    },
+
+    async statuses() {
+      return flattenStatuses((await call(`/project/${encodeURIComponent(project)}/statuses`)) as { statuses?: { name?: string; statusCategory?: { key?: string } }[] }[]);
     },
 
     async issueDetails(n) {
@@ -186,16 +252,16 @@ export function jiraTracker(call: JiraCall, opts: { baseUrl: string; project: st
 }
 
 /** A Jira project's tracker with the manager's credentials. */
-export function jiraTrackerWith(creds: JiraCreds, project: string): IssueTracker {
-  return jiraTracker((p, init) => jiraFetch(creds, p, init), { baseUrl: creds.baseUrl, project });
+export function jiraTrackerWith(creds: JiraCreds, project: string, lanes?: LaneMap): IssueTracker {
+  return jiraTracker((p, init) => jiraFetch(creds, p, init), { baseUrl: creds.baseUrl, project, lanes });
 }
 
 // ---------- the office's Jira ----------
 
 /** Jira for the office (Backend.jira): a floor's project as a tracker, and checking credentials. The demo fakes it. */
 export interface JiraBackend {
-  /** A Jira project's issues, with the credentials saved now (calls fail with a message while there are none). */
-  tracker(project: string): IssueTracker;
+  /** A Jira project's issues, with the credentials saved now (calls fail with a message while there are none); `lanes` as in jiraTracker. */
+  tracker(project: string, lanes?: LaneMap): IssueTracker;
   /** Throws a message for the manager when these credentials don't sign in. */
   check(creds: JiraCreds): Promise<void>;
 }
@@ -203,7 +269,7 @@ export interface JiraBackend {
 /** Jira with the manager's credentials from `secretsFile`, read fresh for each tracker (they can change). */
 export function realJira(secretsFile: string): JiraBackend {
   return {
-    tracker(project) {
+    tracker(project, lanes) {
       let s: Record<string, unknown> = {};
       try {
         s = JSON.parse(readFileSync(secretsFile, 'utf8')) as Record<string, unknown>;
@@ -211,7 +277,7 @@ export function realJira(secretsFile: string): JiraBackend {
         // no secrets yet
       }
       const creds = jiraCredsFrom(s);
-      return creds ? jiraTrackerWith(creds, project) : unavailableTracker('Jira is not set up: add your Jira site, email and API token in Settings → Jira');
+      return creds ? jiraTrackerWith(creds, project, lanes) : unavailableTracker('Jira is not set up: add your Jira site, email and API token in Settings → Jira');
     },
     async check(creds) {
       try {

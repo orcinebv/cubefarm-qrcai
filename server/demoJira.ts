@@ -13,6 +13,8 @@ interface FakeIssue {
   labels: string[];
   created: string;
   done: boolean;
+  /** Its status's name; To Do while it hasn't moved. */
+  status: string;
   comments: unknown[];
 }
 
@@ -34,7 +36,9 @@ interface RequestBody {
 }
 
 const TRANSITIONS: JiraTransition[] = [
+  { id: '1', name: 'Back to do', to: { name: 'To Do', statusCategory: { key: 'new' } } },
   { id: '11', name: 'Start progress', to: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } },
+  { id: '41', name: 'Ready for review', to: { name: 'In Review', statusCategory: { key: 'indeterminate' } } },
   { id: '21', name: "Won't Do", to: { name: "Won't Do", statusCategory: { key: 'done' } } },
   { id: '31', name: 'Done', to: { name: 'Done', statusCategory: { key: 'done' } } },
 ];
@@ -52,6 +56,7 @@ export function fakeJiraSite(now = () => Date.now()) {
         labels: [],
         created: new Date(now() - (SEED.length - i) * 3_600_000).toISOString(),
         done: false,
+        status: 'To Do',
         comments: [],
       }));
       projects.set(key, list);
@@ -70,7 +75,7 @@ export function fakeJiraSite(now = () => Date.now()) {
       description: i.description,
       labels: i.labels,
       created: i.created,
-      status: { statusCategory: { key: i.done ? 'done' : 'new' } },
+      status: { name: i.status, statusCategory: { key: TRANSITIONS.find((t) => t.to?.name === i.status)?.to?.statusCategory?.key ?? 'new' } },
     },
   });
 
@@ -82,7 +87,12 @@ export function fakeJiraSite(now = () => Date.now()) {
       const key = /project = "([A-Z0-9_]+)"/.exec(String(body.jql))?.[1] ?? '';
       return { issues: project(key).filter((i) => !i.done).slice(-Number(body.maxResults ?? 100)).reverse().map(view) };
     }
-    let m = /^\/issue\/createmeta\/([A-Z0-9_]+)\/issuetypes$/.exec(path);
+    let m = /^\/project\/([A-Z0-9_]+)\/statuses$/.exec(path);
+    if (m && method === 'GET') {
+      const statuses = [...new Set(TRANSITIONS.map((t) => t.to?.name))].map((name) => ({ name, statusCategory: TRANSITIONS.find((t) => t.to?.name === name)?.to?.statusCategory }));
+      return [{ name: 'Task', statuses }];
+    }
+    m = /^\/issue\/createmeta\/([A-Z0-9_]+)\/issuetypes$/.exec(path);
     if (m && method === 'GET') return { issueTypes: [{ id: '10001', name: 'Task' }, { id: '10002', name: 'Bug' }, { id: '10003', name: 'Sub-task', subtask: true }] };
     if (method === 'POST' && path === '/issue') {
       const projectKey = String(body.fields?.project?.key);
@@ -94,6 +104,7 @@ export function fakeJiraSite(now = () => Date.now()) {
         labels: body.fields?.labels ?? [],
         created: new Date(now()).toISOString(),
         done: false,
+        status: 'To Do',
         comments: [],
       };
       list.push(created);
@@ -103,10 +114,11 @@ export function fakeJiraSite(now = () => Date.now()) {
     if (m) {
       const i = issue(decodeURIComponent(m[1]));
       if (m[2] === '/transitions') {
-        if (method === 'GET') return { transitions: i.done ? [] : TRANSITIONS };
+        if (method === 'GET') return { transitions: i.done ? [] : TRANSITIONS.filter((t) => t.to?.name !== i.status) };
         const t = TRANSITIONS.find((x) => x.id === body.transition?.id);
         if (!t) throw new JiraError(400, 'Jira 400: no such transition');
         i.done = t.to?.statusCategory?.key === 'done';
+        i.status = t.to?.name ?? i.status;
         return {};
       }
       if (m[2] === '/comment') {
@@ -131,7 +143,7 @@ export function fakeJiraSite(now = () => Date.now()) {
 /** The demo backend's Jira: one fake site for the office, any credentials accepted. */
 export function demoJira(site = fakeJiraSite()): JiraBackend {
   return {
-    tracker: (project) => jiraTracker(site.call, { baseUrl: DEMO_JIRA_URL, project }),
+    tracker: (project, lanes) => jiraTracker(site.call, { baseUrl: DEMO_JIRA_URL, project, lanes }),
     check: async () => undefined,
   };
 }

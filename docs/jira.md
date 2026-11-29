@@ -32,6 +32,15 @@ project starts with four issues.
 - **Pull requests.** An agent titles its PR `RT-12: …` and writes `Resolves RT-12` in the body, never `Closes #12`,
   which would close an unrelated GitHub issue. A PR belongs to an issue when the key is in its title or branch name, or
   when its branch is the office's own `swarm/issue-12-…`. GitHub's own issue links don't count on a Jira floor.
+- **Lanes and status.** The Kanban's lanes stand for statuses in the project's workflow and carry their names:
+  Backlog for To Do, In progress for In Progress, In QA for a review status (In Review, or one named like review, QA
+  or test), Merged for Done. Ready to merge keeps the office's name unless you pick a status for it. The office
+  matches them by name; to pick others, open **🗂 Lanes follow Jira's statuses** under the floor's **Issues from** and
+  press **Save lanes** (this works while agents are busy). When an agent starts an issue, the office moves it into the
+  In progress lane's status; when its PR goes to QA, into In QA's; when QA passes, into Ready to merge's (only if you
+  picked one); when it merges, into Merged's. A lane without a status skips that move. The office never moves an
+  issue back or out of Done, and a failed move is logged while the work goes on. The office reads the workflow's
+  statuses again every half hour.
 - **Closing.** When a PR merges, the office moves its issue to Done with a comment linking the PR. That happens whether
   the office merged it or someone did on GitHub. Closing an issue as not planned (the console's **Close**, the CEO)
   picks a "Won't Do"-like transition when the workflow has one.

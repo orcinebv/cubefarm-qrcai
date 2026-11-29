@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { blockers, issueRef, trackerName } from '../../../shared/issues';
+import { effectiveLanes, laneTitle } from '../../../shared/lanes';
 import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard } from '../store';
 import { elapsedLabel } from '../qaCard';
 import { bodyExcerpt, cardLabel, canPeel, locateCard } from '../world/whiteboard';
@@ -12,7 +13,6 @@ import { Panel } from './Panel';
 // what it waits for, and for a PR its QA round, QA's latest report and checks, and CI. It reads the office's state as
 // it stands (and follows the card as it moves); nothing here asks the server for more.
 
-const COLUMN: Record<Col, string> = { backlog: '📋 Backlog', progress: '🔨 In progress', qa: '🔍 In QA', ready: '✅ Ready to merge', merged: '🎉 Merged' };
 const QA_ICON = { pass: '✓', fail: '✗', skip: '–' } as const;
 
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -68,7 +68,7 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
       }
     >
       <div className="cardview-tags">
-        <span className="pill">{COLUMN[col]}</span>
+        <span className="pill">{laneTitle(col, effectiveLanes(repo.tracker, repo.jiraStatuses))}</span>
         {card.note && <span className={`pill ${card.tone ? `cardview-${card.tone}` : ''}`}>{card.note}</span>}
         {waits.length > 0 && <span className="pill cardview-warn">⏳ waits for {waits.map(ref).join(', ')}</span>}
         {waiters.length > 0 && (

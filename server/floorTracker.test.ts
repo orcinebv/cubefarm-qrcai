@@ -136,6 +136,37 @@ describe('pull requests on a Jira floor', () => {
     expect(floor(swarm, repo.id).issues.map((i) => i.number)).not.toContain(4);
   });
 
+  it("moves an issue to In Progress when an agent starts it, and to In Review when its PR goes to QA", async () => {
+    const extra: PullInfo[] = [];
+    const { swarm, repo, issue } = await jiraOffice(extra);
+    const agent = swarm.snapshot().agents.find((a) => a.repoId === repo.id && a.status === 'idle')!;
+    void swarm.assign(agent.id, 2).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(issue(2).status).toBe('In Progress');
+    extra.push(pull({ number: 902, title: 'RT-3: Keyboard shortcut', headRefName: 'feature/rt-3' }));
+    await swarm.syncRepo(repo.id);
+    await swarm.sendToQa(repo.id, 902);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(issue(3).status).toBe('In Review');
+    expect(issue(3).done).toBe(false);
+  });
+
+  it("reads the project's statuses for the lanes, and saves lane picks while agents work", async () => {
+    const extra: PullInfo[] = [];
+    const { swarm, repo, issue } = await jiraOffice(extra);
+    expect(floor(swarm, repo.id).jiraStatuses?.map((st) => st.name)).toEqual(['To Do', 'In Progress', 'In Review', "Won't Do", 'Done']);
+    const agent = swarm.snapshot().agents.find((a) => a.repoId === repo.id && a.status === 'idle')!;
+    void swarm.assign(agent.id, 1).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await swarm.setTracker(repo.id, { kind: 'jira', project: 'RT', lanes: { qa: 'In Progress' } });
+    expect(floor(swarm, repo.id).tracker).toEqual({ kind: 'jira', project: 'RT', lanes: { qa: 'In Progress' } });
+    extra.push(pull({ number: 903, title: 'RT-3: Keyboard shortcut', headRefName: 'feature/rt-3' }));
+    await swarm.syncRepo(repo.id);
+    await swarm.sendToQa(repo.id, 903);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(issue(3).status).toBe('In Progress'); // the QA lane's pick, not the guessed In Review
+  });
+
   it("doesn't count PRs from before the switch: their swarm/issue-<n> branches were GitHub's issue n", async () => {
     const extra = [pull({ number: 899, title: 'Old work', headRefName: 'swarm/issue-3-ada', state: 'MERGED', mergedAt: new Date().toISOString(), closesIssues: [3] })];
     const { swarm, repo, issue } = await jiraOffice(extra);

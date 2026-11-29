@@ -5,6 +5,7 @@ import type { ProgressView, RewardView } from './progress.ts';
 import type { WeatherSettings, WeatherView, WorldEventSettings } from './outside.ts';
 import type { ThemeSettings } from './themes.ts';
 import type { AgentStyle } from './looks.ts';
+import type { JiraStatus, LaneMap } from './lanes.ts';
 
 export type AgentStatus =
   | 'idle' // at desk, nothing assigned
@@ -60,7 +61,8 @@ export interface PullInfo {
 }
 
 /** Where a floor's issues live: GitHub's issues, or one Jira project (its keys' numbers are the floor's issue numbers). */
-export type IssueTrackerConfig = { kind: 'github' } | { kind: 'jira'; project: string };
+/** lanes: which of the project's statuses the Kanban's lanes stand for, where the manager picked one (shared/lanes.ts). */
+export type IssueTrackerConfig = { kind: 'github' } | { kind: 'jira'; project: string; lanes?: LaneMap };
 
 /** The office's Jira account (Settings → Jira): the site and email; the API token never leaves the server. */
 export interface JiraView {
@@ -80,6 +82,8 @@ export interface RepoView {
   autoAssign: boolean;
   autoMerge: boolean; // PRs merge themselves once QA passes and GitHub's checks are green
   tracker: IssueTrackerConfig;
+  /** A Jira floor's workflow statuses, for its lanes; absent until read, and on GitHub floors. */
+  jiraStatuses?: JiraStatus[];
   folderSync: string | null; // how the floor's main checkout stands against GitHub: "in sync", "updated to abc1234", "2 behind: local changes" …
   browserTesting: boolean;
   links: string[]; // ids of related repos this floor's agents can read for context

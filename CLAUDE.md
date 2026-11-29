@@ -102,8 +102,8 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `github.ts`: all GitHub access through the `gh` CLI.
 - Issue trackers (docs/jira.md): `issueTracker.ts` is where a floor's issues live (`PersistedRepo.tracker`: GitHub's
   issues or a Jira project), the only way the swarm reads and writes issues (`Swarm.issues(repo)`), and how PRs link
-  to them (`linkPull`); `jiraTracker.ts` a Jira project as one (keys `RT-12` are the floor's issue 12, closing by a
-  transition into Done) and the office's Jira account (`Backend.jira`); `adf.ts` Jira's rich text; `demoJira.ts` the
+  to them (`linkPull`); `jiraTracker.ts` a Jira project as one (keys `RT-12` are the floor's issue 12, moved into its lanes'
+  statuses as work goes along, closing by a transition into Done; `shared/lanes.ts` maps lanes to statuses) and the office's Jira account (`Backend.jira`); `adf.ts` Jira's rich text; `demoJira.ts` the
   demo's in-memory Jira. `jiraTools.ts` are Jira tools for agent sessions.
   `shared/issues.ts` `issueRef` names an issue as its floor does (`#12` / `RT-12`).
 - `workspace.ts`: floor checkouts, the preview worktrees (`<SWARM_HOME>/workspaces/<owner>__<repo>/desks/<name>`),

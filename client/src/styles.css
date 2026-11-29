@@ -5068,3 +5068,15 @@ html[data-high-contrast] :is(button, a, input, select, textarea, summary, [tabin
   width: 8em;
   text-transform: uppercase;
 }
+
+/* A Jira floor's lanes → statuses (TrackerSettings.tsx LanePicker) */
+.lane-picker {
+  flex-basis: 100%;
+}
+.lane-picker summary {
+  cursor: pointer;
+}
+.lane-pick select {
+  min-width: 12em;
+  max-width: 60%;
+}

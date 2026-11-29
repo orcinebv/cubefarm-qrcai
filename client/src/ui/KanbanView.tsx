@@ -3,6 +3,7 @@ import { api } from '../api';
 import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard } from '../store';
 import { confirmDialog } from './Confirm';
 import { trackerName } from '../../../shared/issues';
+import { effectiveLanes, laneTitle } from '../../../shared/lanes';
 import { cardLabel } from '../world/whiteboard';
 import { Panel } from './Panel';
 
@@ -176,6 +177,7 @@ export function KanbanView({ repoId, embedded }: { repoId: string; embedded?: bo
       </button>
     );
 
+  const lanes = effectiveLanes(repo.tracker, repo.jiraStatuses);
   const column = (title: string, cls: string, cards: KanbanCard[], render: (c: KanbanCard) => React.ReactNode, empty: string) => (
     <div className={`kcol ${cls}`}>
       <div className="kcol-head">
@@ -242,7 +244,7 @@ export function KanbanView({ repoId, embedded }: { repoId: string; embedded?: bo
 
       <div className="kanban kanban-5">
         {column(
-          '📋 Backlog',
+          laneTitle('backlog', lanes),
           'kcol-backlog',
           cols.backlog,
           (c) => (
@@ -266,7 +268,7 @@ export function KanbanView({ repoId, embedded }: { repoId: string; embedded?: bo
           'No open issues. File one above!',
         )}
         {column(
-          '🔨 In progress',
+          laneTitle('progress', lanes),
           'kcol-progress',
           cols.progress,
           (c) => (
@@ -280,7 +282,7 @@ export function KanbanView({ repoId, embedded }: { repoId: string; embedded?: bo
           'Nobody is coding right now.',
         )}
         {column(
-          '🔍 In QA',
+          laneTitle('qa', lanes),
           'kcol-qa',
           cols.qa,
           (c) => {
@@ -315,7 +317,7 @@ export function KanbanView({ repoId, embedded }: { repoId: string; embedded?: bo
           'Nothing waiting for testing.',
         )}
         {column(
-          '✅ Ready to merge',
+          laneTitle('ready', lanes),
           'kcol-review',
           cols.ready,
           (c) => {
@@ -340,7 +342,7 @@ export function KanbanView({ repoId, embedded }: { repoId: string; embedded?: bo
           'No tested pull requests yet.',
         )}
         {column(
-          '🎉 Merged',
+          laneTitle('merged', lanes),
           'kcol-merged',
           cols.merged,
           (c) => (
