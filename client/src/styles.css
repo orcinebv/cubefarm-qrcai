@@ -5080,3 +5080,88 @@ html[data-high-contrast] :is(button, a, input, select, textarea, summary, [tabin
   min-width: 12em;
   max-width: 60%;
 }
+
+/* ---------- touch controls (ui/TouchControls.tsx) ---------- */
+.touch-controls {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9; /* under the HUD: where its buttons overlap the joystick's zone, they win */
+}
+.touch-stick-zone {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 45vw;
+  height: 45vh;
+  pointer-events: auto;
+  touch-action: none;
+}
+.touch-stick {
+  position: absolute;
+  width: 112px;
+  height: 112px;
+  margin: -56px 0 0 -56px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  display: grid;
+  place-items: center;
+}
+.touch-stick-idle {
+  left: calc(24px + 56px + env(safe-area-inset-left));
+  top: auto;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  margin: 0 0 0 -56px;
+  opacity: 0.6;
+}
+.touch-knob {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.touch-buttons {
+  position: absolute;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(100px + env(safe-area-inset-bottom)); /* above the HUD's phone button */
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: auto;
+}
+.touch-btn {
+  min-width: 52px;
+  height: 52px;
+  border-radius: 26px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(20, 24, 32, 0.55);
+  color: #fff;
+  font-size: 22px;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.touch-use {
+  min-width: 72px;
+  height: 72px;
+  border-radius: 36px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 18px;
+  font-size: 28px;
+}
+.touch-use small {
+  font-size: 13px;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.touch-use-hot {
+  background: rgba(255, 196, 64, 0.75);
+  color: #1a1a1a;
+}
