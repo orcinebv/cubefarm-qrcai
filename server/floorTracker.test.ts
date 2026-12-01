@@ -4,6 +4,7 @@ import { createDemoBackend } from './demo.ts';
 import { demoJira, fakeJiraSite } from './demoJira.ts';
 import { parseTrackerConfig } from './issueTracker.ts';
 import { jiraSiteUrl, jiraViewOf } from './jiraTracker.ts';
+import { JIRA_SIGN_IN_REFUSED, JiraError, signInRefused } from './jiraTools.ts';
 import { Swarm } from './swarm.ts';
 
 // A floor's issues from GitHub or a Jira project (Swarm.setTracker), on the demo's fake GitHub and fake Jira.
@@ -205,5 +206,45 @@ describe('jiraViewOf', () => {
     const view = jiraViewOf({ jiraBaseUrl: 'https://acme.atlassian.net/', jiraEmail: 'me@acme.dev', jiraApiToken: 'secret' });
     expect(view).toEqual({ configured: true, baseUrl: 'https://acme.atlassian.net', email: 'me@acme.dev' });
     expect(jiraViewOf({ jiraEmail: 'me@acme.dev' })).toEqual({ configured: false, baseUrl: '', email: '' });
+  });
+});
+
+describe("Jira turning the office's sign-in down", () => {
+  it('says so in the Jira account and the floor, once, and clears it when Jira takes the sign-in again', async () => {
+    const backend = createDemoBackend();
+    let refused = false;
+    const tracker = backend.jira.tracker;
+    backend.jira = {
+      ...backend.jira,
+      tracker: (project, lanes) => {
+        const t = tracker(project, lanes);
+        return { ...t, listIssues: () => (refused ? Promise.reject(new JiraError(401, JIRA_SIGN_IN_REFUSED)) : t.listIssues()) };
+      },
+    };
+    const swarm = new Swarm(backend);
+    const connecting = swarm.connectRepo('demo-co/pixel-todo', { autoAssign: false });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const repo = await connecting;
+    await swarm.setTracker(repo.id, { kind: 'jira', project: 'RT' });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    refused = true;
+    await swarm.syncRepo(repo.id);
+    await swarm.syncRepo(repo.id);
+    expect(swarm.snapshot().jira.problem).toBe(JIRA_SIGN_IN_REFUSED);
+    expect(floor(swarm, repo.id).syncError).toBe(JIRA_SIGN_IN_REFUSED);
+    expect(vi.mocked(console.warn).mock.calls.filter(([line]) => line === JIRA_SIGN_IN_REFUSED)).toHaveLength(1);
+
+    refused = false;
+    await swarm.syncRepo(repo.id);
+    expect(swarm.snapshot().jira.problem).toBeUndefined();
+    expect(floor(swarm, repo.id).syncError).toBeUndefined();
+  });
+
+  it("reads Jira's login header: a refused token is answered anonymously, not with a 401", () => {
+    expect(signInRefused('AUTHENTICATED_FAILED')).toBe(true);
+    expect(signInRefused('AUTHENTICATION_DENIED')).toBe(true);
+    expect(signInRefused('OK')).toBe(false);
+    expect(signInRefused(null)).toBe(false);
   });
 });

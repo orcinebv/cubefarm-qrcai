@@ -23,6 +23,7 @@ import { IssueAges } from './issueAges.ts';
 import { issuesResolvedBy, issueTaken } from './issueClaims.ts';
 import { issueNumberOf, linkPull, parseTrackerConfig, trackerFor, type IssueStage, type IssueTracker } from './issueTracker.ts';
 import { jiraSiteUrl, jiraViewOf } from './jiraTracker.ts';
+import { JiraError } from './jiraTools.ts';
 import { mergeSecrets, readSecrets } from './secrets.ts';
 import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeStep } from './mergeGate.ts';
 import { orphanedQa } from './qaOrphans.ts';
@@ -1699,6 +1700,17 @@ export class Swarm {
     return this.jiraAccount;
   }
 
+  /** What a Jira floor's sync found of the saved sign-in: null when Jira took it, else why not. Says so once when it breaks. */
+  private jiraSignIn(problem: string | null) {
+    if ((this.jiraAccount.problem ?? null) === problem) return;
+    this.jiraAccount = { ...this.jiraAccount, problem: problem ?? undefined };
+    if (problem) {
+      console.warn(problem);
+      this.toast('error', problem);
+    }
+    this.broadcast({ type: 'jira', jira: this.jiraAccount });
+  }
+
   /** The manager's "Pause floor": auto-assign off, and every busy agent here stopped right now, not just drained. */
   pauseFloor(id: string) {
     const repo = this.repo(id);
@@ -2026,6 +2038,7 @@ export class Swarm {
       }
       rt.issues = issues;
       rt.pulls = pulls;
+      if (repo.tracker.kind === 'jira') this.jiraSignIn(null);
       if (repo.tracker.kind === 'jira' && Date.now() - (rt.jiraStatusesAt ?? 0) > STATUSES_TTL_MS) void this.readStatuses(repo, rt);
       this.issueAges.learn(repo.id, issues);
       this.issueAges.stamp(repo.id, pulls);
@@ -2050,6 +2063,7 @@ export class Swarm {
       void this.advanceMerges(repo);
     } catch (err) {
       rt.syncError = (err as Error).message;
+      if (repo.tracker.kind === 'jira' && err instanceof JiraError && err.status === 401) this.jiraSignIn(err.message);
     } finally {
       rt.syncing = false;
       if (stale) void this.syncRepo(id);

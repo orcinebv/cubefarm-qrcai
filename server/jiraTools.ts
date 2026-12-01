@@ -40,8 +40,19 @@ export async function jiraFetch(creds: JiraCreds, path: string, init: { method?:
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
   const text = await res.text();
+  if (signInRefused(res.headers.get('x-seraph-loginreason'))) throw new JiraError(401, JIRA_SIGN_IN_REFUSED);
   if (!res.ok) throw new JiraError(res.status, `Jira ${res.status}: ${text.slice(0, 500) || res.statusText}`);
   return text ? JSON.parse(text) : {};
+}
+
+export const JIRA_SIGN_IN_REFUSED = "Jira no longer accepts the office's email and API token: save a new token from id.atlassian.com in Settings → Jira";
+
+/**
+ * Whether Jira turned the sign-in down. A refused API token doesn't fail the call: Jira answers it as an anonymous
+ * visitor (searches come back empty, projects "don't exist") and only says so in this header.
+ */
+export function signInRefused(loginReason: string | null): boolean {
+  return !!loginReason && /FAILED|DENIED/i.test(loginReason);
 }
 
 interface JiraIssueSummary {

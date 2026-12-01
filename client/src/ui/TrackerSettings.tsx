@@ -166,6 +166,7 @@ export function JiraSettings() {
     <div className="card notify-settings">
       <h3>📋 Jira</h3>
       <p className="muted small">A floor can take its issues from a Jira project instead of GitHub (on the Floors tab). Code and pull requests stay on GitHub.</p>
+      {jira.configured && jira.problem && <div className="term-error small">⚠️ {jira.problem}</div>}
       {jira.configured && !editing ? (
         <div className="row wrap">
           <span className="grow small">

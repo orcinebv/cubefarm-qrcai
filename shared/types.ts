@@ -69,6 +69,8 @@ export interface JiraView {
   configured: boolean;
   baseUrl: string;
   email: string;
+  /** Set while Jira turns the saved sign-in down (an expired or revoked API token): what the manager should do. */
+  problem?: string;
 }
 
 export interface RepoView {
