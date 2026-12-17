@@ -28,8 +28,9 @@ interface RawIssue {
   };
 }
 
-/** How many open issues a floor reads, as for GitHub. */
-const LIST_LIMIT = 100;
+/** How many open issues a floor reads, in pages of Jira's search maximum. A planned backlog easily passes one page. */
+const LIST_LIMIT = 500;
+const PAGE_SIZE = 100;
 
 // ---------- pure helpers ----------
 
@@ -166,15 +167,22 @@ export function jiraTracker(call: JiraCall, opts: { baseUrl: string; project: st
 
   return {
     async listIssues() {
-      const data = (await call('/search/jql', {
-        method: 'POST',
-        body: {
-          jql: `project = "${project}" AND statusCategory != Done ORDER BY created DESC`,
-          maxResults: LIST_LIMIT,
-          fields: ['summary', 'description', 'labels', 'created'],
-        },
-      })) as { issues?: RawIssue[] };
-      return (data.issues ?? [])
+      const raw: RawIssue[] = [];
+      let nextPageToken: string | undefined;
+      do {
+        const data = (await call('/search/jql', {
+          method: 'POST',
+          body: {
+            jql: `project = "${project}" AND statusCategory != Done ORDER BY created DESC`,
+            maxResults: Math.min(PAGE_SIZE, LIST_LIMIT - raw.length),
+            fields: ['summary', 'description', 'labels', 'created'],
+            ...(nextPageToken ? { nextPageToken } : {}),
+          },
+        })) as { issues?: RawIssue[]; nextPageToken?: string; isLast?: boolean };
+        raw.push(...(data.issues ?? []));
+        nextPageToken = data.isLast ? undefined : data.nextPageToken;
+      } while (nextPageToken && raw.length < LIST_LIMIT);
+      return raw
         .map((i) => toIssueInfo(project, baseUrl, i))
         .filter((i): i is IssueInfo => i !== null)
         .sort((a, b) => a.number - b.number);

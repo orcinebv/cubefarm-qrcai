@@ -113,6 +113,16 @@ describe('jiraTracker', () => {
     expect((calls[0].body as { jql: string }).jql).toBe('project = "RT" AND statusCategory != Done ORDER BY created DESC');
   });
 
+  it('reads every page of a backlog longer than one search page', async () => {
+    const page = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, k) => ({ key: `QFO-${to - k}`, fields: { summary: `Issue ${to - k}` } }));
+    const { call, calls } = fakeJira({
+      'POST /search/jql': (body: unknown) => ((body as { nextPageToken?: string }).nextPageToken === 'p2' ? { issues: page(1, 18), isLast: true } : { issues: page(19, 118), nextPageToken: 'p2', isLast: false }),
+    });
+    const issues = await jiraTracker(call, { baseUrl: BASE, project: 'QFO' }).listIssues();
+    expect(issues.map((i) => i.number)).toEqual(Array.from({ length: 118 }, (_, k) => k + 1));
+    expect(calls.map((c) => (c.body as { nextPageToken?: string }).nextPageToken)).toEqual([undefined, 'p2']);
+  });
+
   it('files an issue as a Task and returns its number', async () => {
     const { call, calls } = fakeJira({
       'GET /issue/createmeta/NEW/issuetypes': { issueTypes: [{ id: '10001', name: 'Task' }] },
