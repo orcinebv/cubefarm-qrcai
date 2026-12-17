@@ -3,7 +3,8 @@
 // boardHands.ts runs it; KanbanBoard.tsx and drawKanban (draw.ts) draw it.
 
 import { blockers, waitsMessage } from '../../../shared/issues';
-import type { IssueInfo, PullInfo } from '../../../shared/types';
+import type { IssueInfo, IssueTrackerConfig, PullInfo } from '../../../shared/types';
+import { agentIssue } from '../issueRefs';
 import type { Agent, Focus, KanbanCard, KanbanColumns } from '../store';
 import { kanbanCapacity, kanbanNoteRect, KANBAN_KEYS } from './draw';
 import { BOARD } from './layout';
@@ -54,7 +55,8 @@ export function canPeel(col: Col, card: KanbanCard) {
 }
 
 /** What the card's number reads like: "#12" or "PR #7". */
-export const cardLabel = (c: { number: number; pr?: boolean; prNumber?: number }) => `${c.pr || c.prNumber ? 'PR ' : ''}#${c.number}`;
+/** A card's name: PR #7, or its issue as the floor names it (#12, RT-12). */
+export const cardLabel = (c: { number: number; pr?: boolean; prNumber?: number; ref?: string }) => (c.pr || c.prNumber ? `PR #${c.number}` : (c.ref ?? `#${c.number}`));
 
 // ---------- putting a carried sticky down ----------
 
@@ -62,6 +64,7 @@ export const cardLabel = (c: { number: number; pr?: boolean; prNumber?: number }
 export interface Carried {
   number: number;
   pr: boolean;
+  ref?: string; // the issue's name on its floor (KanbanCard.ref)
 }
 
 /**
@@ -79,13 +82,13 @@ export type Drop =
 const busy = (a: Pick<Agent, 'status'>) => a.status === 'preparing' || a.status === 'working';
 
 /** What a busy agent is on, for the warning: "testing PR #7", "fixing PR #7" or "working on #12". */
-function doing(a: Pick<Agent, 'task' | 'issueNumber' | 'prNumber'>) {
+function doing(a: Pick<Agent, 'task' | 'issueNumber' | 'issueRef' | 'prNumber'>) {
   if (a.task === 'qa' && a.prNumber != null) return `testing PR #${a.prNumber}`;
   if (a.task === 'fix' && a.prNumber != null) return `fixing PR #${a.prNumber}`;
-  return a.issueNumber != null ? `working on #${a.issueNumber}` : 'busy';
+  return a.issueNumber != null ? `working on ${agentIssue(a)}` : 'busy';
 }
 
-export function dropTarget(s: Carried, focus: Pick<Focus, 'action'> | null, agents: readonly Agent[], issues: readonly Pick<IssueInfo, 'number' | 'body'>[]): Drop {
+export function dropTarget(s: Carried, focus: Pick<Focus, 'action'> | null, agents: readonly Agent[], issues: readonly Pick<IssueInfo, 'number' | 'body'>[], tracker?: IssueTrackerConfig): Drop {
   const a = focus?.action;
   const what = cardLabel(s);
   if (!a) return { kind: 'none' };
@@ -98,8 +101,8 @@ export function dropTarget(s: Carried, focus: Pick<Focus, 'action'> | null, agen
   if (s.pr) return { kind: 'qa', agentId: who.id, label: already ? `⚠️ ${already}` : `Give ${what} to ${who.name} to test`, warn: already };
   const issue = issues.find((i) => i.number === s.number);
   const waits = issue ? blockers(issue.body, new Set(issues.map((i) => i.number))) : [];
-  const warn = already ?? (waits.length ? waitsMessage(s.number, waits) : null);
-  return { kind: 'assign', agentId: who.id, label: warn ? `⚠️ ${warn}` : `Give #${s.number} to ${who.name}`, warn };
+  const warn = already ?? (waits.length ? waitsMessage(s.number, waits, tracker) : null);
+  return { kind: 'assign', agentId: who.id, label: warn ? `⚠️ ${warn}` : `Give ${what} to ${who.name}`, warn };
 }
 
 // ---------- dependency strings ----------

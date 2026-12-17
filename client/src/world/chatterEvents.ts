@@ -61,7 +61,7 @@ export function storeNews(prev: OfficeSlice, next: OfficeSlice, lastFile: (id: s
     const p = prev.agents[a.id];
     if (!p) continue; // a new hire: their arrival is news of its own (the elevator, the welcome jingle)
     const started = !isBusy(p) && isBusy(a);
-    if (started && a.task === 'issue' && a.issueNumber != null) out.push(said(a.id, { kind: 'start', issue: a.issueNumber }));
+    if (started && a.task === 'issue' && a.issueNumber != null) out.push(said(a.id, { kind: 'start', issue: a.issueRef ?? a.issueNumber }));
     if (started && a.task === 'fix' && a.prNumber != null) out.push(said(a.id, { kind: 'fixing', pr: a.prNumber }));
     // The office learns an issue's PR as the session ends (from its last words, or the branch): that's when it's up for QA.
     if (a.task === 'issue' && a.prNumber != null && p.prNumber !== a.prNumber) out.push(said(a.id, { kind: 'prOpened', pr: a.prNumber }));
@@ -171,7 +171,7 @@ export function currentWork(lines: readonly LogLine[], now: number, freshMs = 45
 
 /** What someone says when the player greets them: a quip about their work (a fresh merge, QA, a fix) or just hi. */
 export function greeting(a: Agent, office: Pick<OfficeSlice, 'qa' | 'repos'>, manager: string, now: number): ChatterEvent {
-  const base = { kind: 'greet' as const, manager, pr: a.prNumber, issue: a.issueNumber };
+  const base = { kind: 'greet' as const, manager, pr: a.prNumber, issue: a.issueRef ?? a.issueNumber };
   if (a.role === 'ceo') return { ...base, mood: 'ceo' };
   const repo = office.repos.find((r) => r.id === a.repoId);
   const pull = a.prNumber != null ? repo?.pulls.find((p) => p.number === a.prNumber) : undefined;

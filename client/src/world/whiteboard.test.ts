@@ -90,6 +90,13 @@ describe('putting a carried sticky down', () => {
     expect(dropTarget(issue, desk(ada), agents, issues)).toEqual({ kind: 'assign', agentId: 'ada', label: 'Give #12 to Ada', warn: null });
   });
 
+  it("names a Jira floor's issues by their keys", () => {
+    const rt = { kind: 'jira', project: 'RT' } as const;
+    expect(dropTarget({ number: 12, pr: false, ref: 'RT-12' }, desk(ada), agents, issues, rt)).toMatchObject({ label: 'Give RT-12 to Ada' });
+    expect(dropTarget({ number: 13, pr: false, ref: 'RT-13' }, desk(ada), agents, issues, rt)).toMatchObject({ warn: 'RT-13 waits for RT-12: it can start once that is closed' });
+    expect(dropTarget(issue, desk(linus), [{ ...linus, issueRef: 'RT-4' }], issues, rt)).toMatchObject({ warn: 'Linus is already working on RT-4' });
+  });
+
   it('warns, as the office will, about a busy agent or an issue that waits for another', () => {
     expect(dropTarget(issue, desk(linus), agents, issues)).toMatchObject({ kind: 'assign', warn: 'Linus is already working on #4', label: '⚠️ Linus is already working on #4' });
     expect(dropTarget(issue, desk(marple), agents, issues)).toMatchObject({ kind: 'assign', warn: 'Marple is already testing PR #7' });

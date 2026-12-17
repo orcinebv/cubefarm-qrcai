@@ -156,6 +156,15 @@ const fill = (text: string, values: Record<keyof typeof PLACEHOLDERS, string>) =
     .sort((a, b) => PLACEHOLDERS[b].length - PLACEHOLDERS[a].length) // '<PR title>' before '<PR>'
     .reduce((t, k) => t.replaceAll(PLACEHOLDERS[k], values[k]), text);
 
+describe('a floor on a Jira project', () => {
+  it("has PRs name the issue's key, never GitHub's Closes #N", () => {
+    const text = devSystemPrompt({ ...dev, agent: agent(), repo: repo({ tracker: { kind: 'jira', project: 'RT' } }) });
+    expect(text).toContain('--title "RT-<n>: <concise title>"');
+    expect(text).toContain('"Resolves RT-<n>"');
+    expect(text).not.toContain('"Closes #<issue number>"');
+  });
+});
+
 describe('prompt previews', () => {
   const preview = () => agentPromptPreview({ agent: agent(), repo: repo(), port: 5839, slug: 'margaret', linked });
 

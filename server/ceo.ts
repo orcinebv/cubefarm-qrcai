@@ -27,6 +27,10 @@ export interface CeoJob {
 /** Jobs the manager started by asking for work: a plan from their brief, or their message. Only these may file issues. */
 export const askedFor = (job: Pick<CeoJob, 'kind'>) => job.kind === 'plan' || job.kind === 'chat';
 
+/** An issue as the CEO may name it: 12, "#12", or a Jira floor's key "RT-12" (Swarm checks the key's project). */
+const issueId = z.union([z.number().int().positive(), z.string().regex(/^(#|[A-Za-z][A-Za-z0-9_]*-)?[1-9]\d*$/, 'an issue number, #12, or a Jira key like RT-12')]);
+export type IssueId = z.infer<typeof issueId>;
+
 export interface OfficeHandlers {
   companyStatus(): string;
   agentDetail(a: { agent_id: string }): string;
@@ -34,8 +38,8 @@ export interface OfficeHandlers {
   scaleTeam(a: { floor: number; size: number; reason: string; cli?: AgentCli; model?: string; effort?: string }): string;
   configureAgent(a: { agent_id: string; cli?: AgentCli | ''; model?: string; effort?: string }): string;
   fileIssue(a: { floor: number; title: string; body: string }): Promise<string>;
-  setDependencies(a: { floor: number; number: number; depends_on: number[] }): Promise<string>;
-  closeIssue(a: { floor: number; number: number; reason: string }): Promise<string>;
+  setDependencies(a: { floor: number; number: IssueId; depends_on: IssueId[] }): Promise<string>;
+  closeIssue(a: { floor: number; number: IssueId; reason: string }): Promise<string>;
   retryQa(a: { floor: number; pr: number }): Promise<string>;
   sendBack(a: { floor: number; pr: number; note: string }): Promise<string>;
   rerunChecks(a: { floor: number; pr: number }): Promise<string>;
@@ -126,7 +130,7 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
     ),
     tool(
       'file_issue',
-      'File a GitHub issue on a floor, only for work the manager asked for in this job (a plan, or their message); anything else is refused. The next free agent takes the next issue that can start. Write "Depends on #N" in the body only when it cannot start until #N is merged: the office will not start it until #N is closed.',
+      'File an issue on a floor (in GitHub, or its Jira project), only for work the manager asked for in this job (a plan, or their message); anything else is refused. The next free agent takes the next issue that can start. Write "Depends on #N" (or "Depends on RT-N" on a Jira floor) in the body only when it cannot start until that issue is merged: the office will not start it until it is closed.',
       {
         floor: z.number().int(),
         title: z.string().max(120),
@@ -139,8 +143,8 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
       'Rewrite the "Depends on #N" line of an open issue instead of filing a duplicate. The rest of the body stays as it is. Not for an issue in progress.',
       {
         floor: z.number().int(),
-        number: z.number().int().positive().describe('The issue number'),
-        depends_on: z.array(z.number().int().positive()).max(10).describe('Issues it waits for; [] for none'),
+        number: issueId.describe('The issue: its number, or its key on a Jira floor (RT-12)'),
+        depends_on: z.array(issueId).max(10).describe('Issues it waits for; [] for none'),
       },
       (a) => run(() => h.setDependencies(a)),
     ),
@@ -149,7 +153,7 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
       'Close an open issue that is superseded or no longer wanted, as "not planned", with your reason as a comment. Not while an open pull request closes it. Nothing is deleted.',
       {
         floor: z.number().int(),
-        number: z.number().int().positive().describe('The issue number'),
+        number: issueId.describe('The issue: its number, or its key on a Jira floor (RT-12)'),
         reason: z.string().min(1).max(1000).describe('Posted as a comment, e.g. "Superseded by #152."'),
       },
       (a) => run(() => h.closeIssue(a)),
@@ -255,11 +259,14 @@ export function ceoSystemPrompt(o: {
   sessionLimit: number;
   maxAgents: number;
   scaling: 'approve' | 'auto';
+  /** Some floor takes its issues from Jira. */
+  jira?: boolean;
 }) {
   const manager = o.manager ? `the manager, ${o.manager}` : 'the human manager';
   return [
     `You are ${o.name}, the CEO of ${o.company || 'an autonomous software company'}, run from an office building called cubefarm. You work from the corner office in the lobby.`,
     `Every floor of the building is one GitHub repository with its own team of AI coding agents. The agents are interchangeable: each is a coding-agent session that takes whatever is next on its floor's board. A free agent builds the next issue in its own git worktree and opens a pull request; another free agent, in a fresh session, reviews and verifies every pull request (code review, tests, build, and a real browser via Playwright); failed ones go back for fixes. On floors with auto-merge on, the office merges a PR by itself once QA passes and GitHub's checks are green; on the others, ${manager} merges. The manager is your board: they decide on team changes.`,
+    ...(o.jira ? ['Some floors take their issues from a Jira project instead (company_status: issues): there an issue is a key like RT-12, the same issue as number 12; code and pull requests stay on GitHub.'] : []),
     '',
     'Your job is to run the company, not to write code:',
     '- Understand each project: what it is, its stack and how far along it is. Projects differ a lot: a static marketing site, a 3D browser game and a REST API need different QA.',
@@ -398,6 +405,7 @@ export interface DependsRequest {
   issues: { number: number; body: string }[]; // the floor's open issues
   closed: (n: number) => boolean; // for numbers that aren't open: closed, rather than unknown
   inProgress: boolean;
+  ref?: (n: number) => string; // how the floor names an issue (#12, RT-12)
 }
 
 export interface DependsPlan {
@@ -419,25 +427,26 @@ function waitsDepth(n: number, deps: Map<number, number[]>, seen = new Set<numbe
  * itself, on a closed or unknown issue, a cycle, or a chain deeper than two steps.
  */
 export function planDependencies(r: DependsRequest): DependsPlan {
+  const ref = r.ref ?? ((n: number) => `#${n}`);
   const issue = r.issues.find((i) => i.number === r.number);
-  if (!issue) throw new Error(r.closed(r.number) ? `#${r.number} is closed.` : `There is no open issue #${r.number} on floor ${r.floor}.`);
-  if (r.inProgress) throw new Error(`#${r.number} is already in progress, so its dependencies can't change.`);
+  if (!issue) throw new Error(r.closed(r.number) ? `${ref(r.number)} is closed.` : `There is no open issue ${ref(r.number)} on floor ${r.floor}.`);
+  if (r.inProgress) throw new Error(`${ref(r.number)} is already in progress, so its dependencies can't change.`);
   const deps = [...new Set(r.dependsOn.map(Number))];
   const open = new Set(r.issues.map((i) => i.number));
   for (const d of deps) {
-    if (d === r.number) throw new Error(`#${r.number} can't depend on itself.`);
-    if (!open.has(d)) throw new Error(r.closed(d) ? `#${d} is closed, so there's nothing to wait for.` : `There is no open issue #${d} on floor ${r.floor}.`);
+    if (d === r.number) throw new Error(`${ref(r.number)} can't depend on itself.`);
+    if (!open.has(d)) throw new Error(r.closed(d) ? `${ref(d)} is closed, so there's nothing to wait for.` : `There is no open issue ${ref(d)} on floor ${r.floor}.`);
   }
   const body = setDependsOn(issue.body, deps);
   const after = r.issues.map((i) => (i.number === r.number ? { ...i, body } : i));
   const waits = new Map(after.map((i) => [i.number, blockers(i.body, open)]));
   const loop = deps.find((d) => reaches(d, r.number, waits));
-  if (loop !== undefined) throw new Error(`#${loop} already waits for #${r.number}, directly or through other issues, so that would be a cycle.`);
+  if (loop !== undefined) throw new Error(`${ref(loop)} already waits for ${ref(r.number)}, directly or through other issues, so that would be a cycle.`);
   const depth = waitsDepth(r.number, waits) + (holdUps(after).get(r.number)?.chain ?? 0);
-  if (depth > 2) throw new Error(`That makes a dependency chain ${depth} steps deep through #${r.number}. Keep chains to 2 steps at most: fold the dependent pieces into one issue instead of splitting further.`);
+  if (depth > 2) throw new Error(`That makes a dependency chain ${depth} steps deep through ${ref(r.number)}. Keep chains to 2 steps at most: fold the dependent pieces into one issue instead of splitting further.`);
   return {
     body: body !== issue.body ? body : null,
-    summary: `#${r.number} on floor ${r.floor}: ${deps.length ? `depends on ${deps.map((d) => `#${d}`).join(', ')}` : 'no dependencies'}.`,
+    summary: `${ref(r.number)} on floor ${r.floor}: ${deps.length ? `depends on ${deps.map(ref).join(', ')}` : 'no dependencies'}.`,
   };
 }
 
@@ -471,11 +480,12 @@ export function floorCapacity(f: {
  * Whether close_issue may close an issue: only one open on that floor (`state` is its state in the floor's repo;
  * null when unknown), and never one an open pull request closes.
  */
-export function checkCloseIssue(r: { floor: number; number: number; state: 'OPEN' | 'CLOSED' | null; pulls: { number: number; state: string; closesIssues: number[] }[] }) {
-  if (r.state === 'CLOSED') throw new HttpError(404, `#${r.number} on floor ${r.floor} is already closed.`);
-  if (r.state !== 'OPEN') throw new HttpError(404, `There is no open issue #${r.number} on floor ${r.floor}.`);
+export function checkCloseIssue(r: { floor: number; number: number; state: 'OPEN' | 'CLOSED' | null; pulls: { number: number; state: string; closesIssues: number[] }[]; ref?: (n: number) => string }) {
+  const ref = r.ref ?? ((n: number) => `#${n}`);
+  if (r.state === 'CLOSED') throw new HttpError(404, `${ref(r.number)} on floor ${r.floor} is already closed.`);
+  if (r.state !== 'OPEN') throw new HttpError(404, `There is no open issue ${ref(r.number)} on floor ${r.floor}.`);
   const pr = r.pulls.find((p) => p.state === 'OPEN' && p.closesIssues.includes(r.number));
-  if (pr) throw new HttpError(409, `PR #${pr.number} closes #${r.number}. Close or finish that pull request first.`);
+  if (pr) throw new HttpError(409, `PR #${pr.number} closes ${ref(r.number)}. Close or finish that pull request first.`);
 }
 
 /** Does `from` wait for `to`, directly or through other issues? */

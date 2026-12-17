@@ -10,7 +10,7 @@ import { DAY_PARTS } from '../shared/speech.ts';
 import { DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
 import { MACHINES_DIR } from './workspace.ts';
 import { realBackend } from './backend.ts';
-import { handleHook, handleMcp, setOfficeUrl } from './cliRunner.ts';
+import { handleHook, handleJiraMcp, handleMcp, handleStitchMcp, setOfficeUrl } from './cliRunner.ts';
 import { createDemoBackend } from './demo.ts';
 import { parseRange } from './journal.ts';
 import { underLauncher } from './officeUpdate.ts';
@@ -38,6 +38,12 @@ app.use((req, res, next) => void (handleGateway(req, res, proxied) || next()));
 app.post('/api/hooks/:token', express.json({ limit: '64mb' }), (req, res) => void res.json(handleHook(String(req.params.token), req.body)));
 app.post('/api/mcp/:token', express.json({ limit: '4mb' }), (req, res, next) => void handleMcp(String(req.params.token), req, res).catch(next));
 app.all('/api/mcp/:token', (_req, res) => void res.status(405).set('Allow', 'POST').end());
+// Stitch, proxied: the manager's key is attached in handleStitchMcp, never in the agent's own mcp.json or environment.
+app.post('/api/mcp/stitch/:token', express.json({ limit: '4mb' }), (req, res, next) => void handleStitchMcp(String(req.params.token), req, res).catch(next));
+app.all('/api/mcp/stitch/:token', (_req, res) => void res.status(405).set('Allow', 'POST').end());
+// Jira, custom tools: credentials are attached server-side in jiraTools.ts, never in the agent's own mcp.json or environment.
+app.post('/api/mcp/jira/:token', express.json({ limit: '4mb' }), (req, res, next) => void handleJiraMcp(String(req.params.token), req, res).catch(next));
+app.all('/api/mcp/jira/:token', (_req, res) => void res.status(405).set('Allow', 'POST').end());
 app.use(express.json({ limit: '1mb' }));
 
 type Handler = (req: Request, res: Response) => Promise<unknown> | unknown;
@@ -106,6 +112,8 @@ app.post(
   ),
 );
 app.patch('/api/repos/:repo', route((req) => swarm.updateRepo(repoId(req), req.body ?? {})));
+app.post('/api/repos/:repo/pause', route((req) => swarm.pauseFloor(repoId(req))));
+app.put('/api/repos/:repo/tracker', route((req) => swarm.setTracker(repoId(req), req.body)));
 app.delete('/api/repos/:repo', route((req) => swarm.disconnectRepo(repoId(req))));
 app.post('/api/repos/:repo/sync', route((req) => swarm.syncRepo(repoId(req))));
 app.post('/api/repos/:repo/sync-folder', route((req) => swarm.syncFolderNow(repoId(req))));
@@ -207,6 +215,8 @@ const sendAudio = (res: Response, audio: Buffer, cache = 'private, max-age=3600'
   res.setHeader('Cache-Control', cache);
   res.end(audio);
 };
+// Jira (Settings → Jira): the API token goes in and never comes back out.
+app.put('/api/jira', route((req) => swarm.setJira(req.body)));
 app.put('/api/voice/key', route((req) => swarm.voice.setKey(parse(z.object({ key: z.string().max(400) }), req.body).key)));
 // Settings → Cloud agents (docs/cloud.md): keys and tokens go in, never come back out.
 app.put('/api/cloud/key', route((req) => swarm.setCloudKey(parse(z.object({ key: z.string().max(400) }), req.body).key)));

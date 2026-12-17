@@ -50,7 +50,7 @@ const PLAYER = 'player';
 const MINE = 'mine';
 /** How long the board keeps a sticky the player gave away out of sight while it waits for the real move (seconds). */
 const GIVE_WAIT = 10;
-const label = (c: { prNumber?: number; number: number }) => `${c.prNumber ? 'PR ' : ''}#${c.number}`;
+const label = (c: { prNumber?: number; number: number; ref?: string }) => (c.prNumber ? `PR #${c.number}` : (c.ref ?? `#${c.number}`));
 const newPose = (): Pose => ({ x: 0, y: -10, z: 0, yaw: 0, pitch: 0, roll: 0, w: 0, h: 0 });
 const copyPose = (to: Pose, from: Pose) => Object.assign(to, from);
 

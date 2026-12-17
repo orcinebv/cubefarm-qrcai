@@ -31,6 +31,7 @@ import { peelAimed, placeSticky, pressBoard, releaseBoard } from './boardHands';
 import { bindings, keyName, useControls } from '../ui/controls';
 import { actionsForKey, anyHeld, isBound, type ActionId, type Scope } from '../ui/keymap';
 import { lookCurve, pad, padName, pollPad, wasPressed, wasReleased, watchPads } from './gamepad';
+import { takeLook, takeTaps, touch, TOUCH_LOOK } from './touch';
 import { arriveOnFloor, cameraMode, exitView, homeSpot, lookAllowed, playerAt, rigInput, rigOwnsCamera, rotateView, setHomeLook, stepRig, tapView } from './camera/rig';
 import { leavePerch, perch, takePerchTurn, type Perch } from './perch';
 import { roofAction } from './roof/roofState';
@@ -396,6 +397,30 @@ export function Player({ colliders, floor }: { colliders: Rect[]; floor: number 
       keys.current.clear();
       useStore.getState().setCharge(null); // the button's release would be missed
     };
+    // Touch: a drag on the scene looks around (the joystick and buttons are HTML over it: ui/TouchControls.tsx).
+    let lookFinger: { id: number; x: number; y: number } | null = null;
+    const onTouchStart = (e: TouchEvent) => {
+      const t = e.changedTouches[0];
+      if (lookFinger || !t) return;
+      lookFinger = { id: t.identifier, x: t.clientX, y: t.clientY };
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const f = lookFinger;
+      const t = f && Array.from(e.changedTouches).find((c) => c.identifier === f.id);
+      if (!f || !t) return;
+      touch.lookX += t.clientX - f.x;
+      touch.lookY += t.clientY - f.y;
+      f.x = t.clientX;
+      f.y = t.clientY;
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (Array.from(e.changedTouches).some((c) => c.identifier === lookFinger?.id)) lookFinger = null;
+    };
+    gl.domElement.style.touchAction = 'none'; // no scrolling or pinch-zooming the page while looking
+    gl.domElement.addEventListener('touchstart', onTouchStart, { passive: true });
+    gl.domElement.addEventListener('touchmove', onTouchMove, { passive: true });
+    gl.domElement.addEventListener('touchend', onTouchEnd);
+    gl.domElement.addEventListener('touchcancel', onTouchEnd);
     gl.domElement.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
     for (const type of QUIET_EVENTS) window.addEventListener(type, onQuietMouse, true);
@@ -412,6 +437,10 @@ export function Player({ colliders, floor }: { colliders: Rect[]; floor: number 
     return () => {
       stopLookLock();
       stopPads();
+      gl.domElement.removeEventListener('touchstart', onTouchStart);
+      gl.domElement.removeEventListener('touchmove', onTouchMove);
+      gl.domElement.removeEventListener('touchend', onTouchEnd);
+      gl.domElement.removeEventListener('touchcancel', onTouchEnd);
       gl.domElement.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
       for (const type of QUIET_EVENTS) window.removeEventListener(type, onQuietMouse, true);
@@ -456,6 +485,17 @@ export function Player({ colliders, floor }: { colliders: Rect[]; floor: number 
     if (wasPressed('L3')) padRun.current = !padRun.current;
   };
 
+  // The touch buttons (ui/TouchControls.tsx), once a frame: E, Tab and Esc.
+  const touchButtons = () => {
+    const taps = takeTaps();
+    if (!taps.size) return;
+    const s = useStore.getState();
+    if (!s.started || s.overlay || isConfirmOpen()) return;
+    if (taps.has('back') && cameraMode() !== 'first') return exitView();
+    if (taps.has('view')) tapView();
+    if (taps.has('use') && cameraMode() === 'first' && !rigOwnsCamera()) interact();
+  };
+
   useFrame((_, rawDt) => {
     if (photoActive()) {
       // photo mode flies a camera of its own; the player stands exactly where they were
@@ -469,14 +509,16 @@ export function Player({ colliders, floor }: { colliders: Rect[]; floor: number 
     if (s.overlay || isConfirmOpen()) keys.current.clear();
     pollPad(performance.now());
     padButtons();
+    touchButtons();
 
     // movement: the keys, plus the left stick (which walks slower when pushed less far); L3 runs until you stop
     const k = keys.current;
     const b = bindings();
     const padOn = !s.overlay && !isConfirmOpen() && s.started;
-    const px = padOn ? pad.lx : 0;
-    const py = padOn ? pad.ly : 0;
+    const px = padOn ? Math.max(-1, Math.min(1, pad.lx + touch.lx)) : 0;
+    const py = padOn ? Math.max(-1, Math.min(1, pad.ly + touch.ly)) : 0;
     if (!px && !py) padRun.current = false;
+    if (Math.hypot(touch.lx, touch.ly) > 0.97) padRun.current = true; // the joystick pushed all the way runs
     const fwd = Math.max(-1, Math.min(1, (anyHeld(b, 'forward', k) ? 1 : 0) - (anyHeld(b, 'back', k) ? 1 : 0) - py));
     const strafe = Math.max(-1, Math.min(1, (anyHeld(b, 'right', k) ? 1 : 0) - (anyHeld(b, 'left', k) ? 1 : 0) + px));
     const running = anyHeld(b, 'run', k) || padRun.current;
@@ -539,6 +581,14 @@ export function Player({ colliders, floor }: { colliders: Rect[]; floor: number 
       const flip = useLookPrefs.getState().invertY ? -1 : 1;
       look.current.yaw -= lookCurve(pad.rx) * turn;
       look.current.pitch = Math.max(p?.minPitch ?? -1.35, Math.min(p?.maxPitch ?? 1.35, look.current.pitch - lookCurve(pad.ry) * turn * 0.75 * flip));
+    }
+    // a drag on the scene looks around, like the mouse but a little faster: a phone is only a few hundred pixels wide
+    const [tx, ty] = takeLook();
+    if (padOn && (tx || ty)) {
+      const { sensitivity, invertY } = useLookPrefs.getState();
+      const turn = LOOK_RADIANS_PER_PX * TOUCH_LOOK * sensitivity * (p?.look ?? 1);
+      look.current.yaw -= tx * turn; // like a mobile shooter's look: swipe right, turn right
+      look.current.pitch = Math.max(p?.minPitch ?? -1.35, Math.min(p?.maxPitch ?? 1.35, look.current.pitch - ty * turn * (invertY ? -1 : 1)));
     }
     const { yaw, pitch } = look.current;
     let moving = false;

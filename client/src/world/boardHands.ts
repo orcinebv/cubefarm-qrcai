@@ -32,6 +32,8 @@ export interface BoardHands {
 }
 
 let board: BoardHands | null = null;
+
+const trackerOf = (repoId: string) => useStore.getState().repos.find((r) => r.id === repoId)?.tracker;
 const paints = { count: 0, last: 0 };
 
 const local = new THREE.Vector3();
@@ -90,7 +92,7 @@ export function notePaint() {
 export function stickyDrop(focus: Focus | null): Drop | null {
   const held = useStore.getState().held;
   if (held?.kind !== 'sticky' || !board || board.repoId !== held.repoId) return null;
-  return dropTarget(held, focus, board.agents, board.issues);
+  return dropTarget(held, focus, board.agents, board.issues, trackerOf(board.repoId));
 }
 
 // ---------- peeling one off ----------
@@ -106,7 +108,7 @@ export function peelAimed(focus: Focus | null): boolean {
     return true;
   }
   if (!peelForPlayer(board.ctrl, at)) return true;
-  s.setHeld({ kind: 'sticky', id: `sticky:${at.card.key}`, repoId: board.repoId, key: at.card.key, number: at.card.number, pr: !!at.card.prNumber });
+  s.setHeld({ kind: 'sticky', id: `sticky:${at.card.key}`, repoId: board.repoId, key: at.card.key, number: at.card.number, pr: !!at.card.prNumber, ...(at.card.ref ? { ref: at.card.ref } : {}) });
   return true;
 }
 
@@ -180,7 +182,7 @@ export function placeSticky(focus: Focus | null, anywhere: boolean): boolean {
   const held = s.held;
   if (held?.kind !== 'sticky') return false;
   const b = board;
-  const drop = b && b.repoId === held.repoId ? dropTarget(held, focus, b.agents, b.issues) : ({ kind: 'none' } as const);
+  const drop = b && b.repoId === held.repoId ? dropTarget(held, focus, b.agents, b.issues, trackerOf(b.repoId)) : ({ kind: 'none' } as const);
   if (drop.kind === 'none' && !anywhere) return false;
   if (!b || drop.kind === 'none' || drop.kind === 'back') {
     s.setHeld(null);
@@ -217,7 +219,7 @@ export function placeSticky(focus: Focus | null, anywhere: boolean): boolean {
       rec.result = 'ok';
       if (agent) giveMine(b.ctrl, agent);
       else returnMine(b.ctrl);
-      s.pushToast('success', `📌 ${agent?.name ?? 'They'} started #${n}`);
+      s.pushToast('success', `📌 ${agent?.name ?? 'They'} started ${held.ref ?? `#${n}`}`);
     })
     .catch((err: Error) => {
       Object.assign(rec, { result: 'refused', error: err.message });

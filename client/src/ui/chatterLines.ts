@@ -16,7 +16,7 @@ export type GreetMood = 'shipped' | 'inQa' | 'fixing' | 'working' | 'testing' | 
 
 /** Something worth saying, and what it's about. */
 export type ChatterEvent =
-  | { kind: 'start'; issue: number }
+  | { kind: 'start'; issue: number | string }
   | { kind: 'prOpened'; pr: number }
   | { kind: 'askQa'; pr: number; tester: string }
   | { kind: 'qaStart'; pr: number }
@@ -34,9 +34,9 @@ export type ChatterEvent =
   | { kind: 'error' }
   | { kind: 'work'; work: WorkKind; detail: string | null }
   | { kind: 'coffee' }
-  | { kind: 'visit'; host: string; issue: number | null }
+  | { kind: 'visit'; host: string; issue: number | string | null }
   | { kind: 'chat'; topic: ChatTopic; pr: number | null; venue: string }
-  | { kind: 'greet'; manager: string; mood: GreetMood; pr: number | null; issue: number | null }
+  | { kind: 'greet'; manager: string; mood: GreetMood; pr: number | null; issue: number | string | null }
   | { kind: 'ceo'; busy: boolean }
   | { kind: 'ceoVisit' };
 
@@ -134,10 +134,12 @@ function templates(e: ChatterEvent, rand: () => number): { lines: readonly strin
 /** A template with its blanks filled in, or null when one of them has nothing to go in it. */
 export function fill(template: string, blanks: Blanks): string | null {
   let ok = true;
-  const out = template.replace(/\{(\w+)\}/g, (_, k: string) => {
+  // "#{issue}" with "RT-12" in it is "RT-12": a name that isn't a bare number brings its own prefix.
+  const out = template.replace(/(#?)\{(\w+)\}/g, (_, hash: string, k: string) => {
     const v = blanks[k as keyof Blanks];
     if (v == null || v === '') ok = false;
-    return String(v ?? '');
+    const s = String(v ?? '');
+    return hash && /^\d+$/.test(s) ? `#${s}` : s;
   });
   return ok ? out : null;
 }

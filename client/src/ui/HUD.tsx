@@ -21,6 +21,7 @@ import { Key, MoveKeys } from './Key';
 import { ROOF } from '../world/layout';
 import { useRoof } from '../world/roof/roofState';
 import { RoofHud } from './RoofHud';
+import { useTouch } from '../world/touch';
 import { usageChip } from '../ops';
 import { togglePhoto, usePhotoGate } from '../photo/gate';
 
@@ -141,6 +142,7 @@ export function HUD() {
   const dropLabel = !drop || drop.kind === 'none' ? null : drop.kind === 'refuse' ? `⚠️ ${drop.label}` : drop.label;
   const overlay = useStore((s) => s.overlay);
   const locked = useStore((s) => s.locked);
+  const touchOn = useTouch((s) => s.on); // touch screens look by dragging: nothing to click
   const started = useStore((s) => s.started);
   const travel = useStore((s) => s.travel);
   const toasts = useStore((s) => s.toasts);
@@ -221,7 +223,7 @@ export function HUD() {
         </div>
       )}
       {started && !overlay && !travel && onFoot && <HeldHint />}
-      {started && !overlay && !locked && !travel && onFoot && <div className="hud-resume">Click to look around</div>}
+      {started && !overlay && !locked && !travel && onFoot && !touchOn && <div className="hud-resume">Click to look around</div>}
       {started && !(settings.setupDone && settings.tutorialStep >= 0) && (
         <div className="hud-help">
           <MoveKeys joined /> move · <Key action="run" /> run · <Key action="interact" /> / <kbd>Click</kbd> interact · <Key action="phone" /> phone · <Key action="emote" /> emote · <Key action="ping" /> ping · <Key action="photo" /> photo ·{' '}

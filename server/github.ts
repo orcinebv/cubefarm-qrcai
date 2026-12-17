@@ -254,6 +254,8 @@ export interface PrDetails {
   checkNames: string[]; // every check on the head commit, once each
   failedChecks: string[];
   pendingChecks: string[];
+  /** As PullInfo's: made for the floor's previous issue tracker. */
+  otherTracker?: true;
 }
 
 const uniqueNames = (checks: Check[]) => [...new Set(checks.map(checkName))];

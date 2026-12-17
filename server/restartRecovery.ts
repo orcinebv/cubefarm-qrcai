@@ -2,6 +2,9 @@
 // hadn't started that task's session yet, so the session it remembers, or a CLI still busy in its terminal, belongs to
 // an earlier task: resuming it would do that task again (a QA verdict posted twice) and pass the result off as this one.
 
+import { issueRef, resolvesLine } from '../shared/issues.ts';
+import type { IssueTrackerConfig } from '../shared/types.ts';
+
 export interface RestartAgent {
   status: string;
   task: 'issue' | 'qa' | 'fix' | null;
@@ -33,7 +36,7 @@ export function resumesAfterRestart(a: RestartAgent, preparing: boolean, demo: b
 }
 
 /** What a resumed agent is told: the job it was on, not just "carry on". */
-export function resumeNote(a: RestartAgent, fix?: { round: number; fixReason: 'qa' | 'checks' | 'conflict' | null } | null): string {
+export function resumeNote(a: RestartAgent, fix?: { round: number; fixReason: 'qa' | 'checks' | 'conflict' | null } | null, tracker?: IssueTrackerConfig): string {
   const yours = 'Uncommitted changes in your worktree are yours to finish.';
   if (a.task === 'fix' && a.prNumber && a.branch) {
     const job =
@@ -47,8 +50,8 @@ export function resumeNote(a: RestartAgent, fix?: { round: number; fixReason: 'q
   if (a.task === 'issue' && a.issueNumber && a.branch) {
     const pr = a.prNumber
       ? `push with: git push origin ${a.branch} to update PR #${a.prNumber}`
-      : `push with: git push -u origin ${a.branch}, and open the pull request with "Closes #${a.issueNumber}" (or push to it if it's already open)`;
-    return `The office server restarted while you were working on issue #${a.issueNumber}${a.issueTitle ? ` (${a.issueTitle})` : ''} on branch ${a.branch}. Finish it, commit, ${pr}. ${yours}`;
+      : `push with: git push -u origin ${a.branch}, and open the pull request with "${resolvesLine(tracker, a.issueNumber)}" (or push to it if it's already open)`;
+    return `The office server restarted while you were working on issue ${issueRef(tracker, a.issueNumber)}${a.issueTitle ? ` (${a.issueTitle})` : ''} on branch ${a.branch}. Finish it, commit, ${pr}. ${yours}`;
   }
   return 'The office server restarted while you were working. Check the state of your worktree and continue where you left off.';
 }

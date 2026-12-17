@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { CEO_ID, DEFAULT_DOG_NAME, DEFAULT_MAX_AGENTS, type AgentView, type CeoInfo, type CliView, type CloudView, type DoctorFinding, type HireRequestView, type LogLine, type NotifyChannelsView, type OfficeUpdateView, type OpsView, type PhoneMessage, type PongRow, type PrPreviewView, type QaView, type RepoView, type ServerEvent, type SwarmSettings, type TickerItem, type UsageView, type VisitorView, type VoiceCacheView, type WorldSnapshot } from '../../shared/types';
-import { blockers } from '../../shared/issues';
+import { CEO_ID, DEFAULT_DOG_NAME, DEFAULT_MAX_AGENTS, type AgentView, type CeoInfo, type CliView, type CloudView, type DoctorFinding, type HireRequestView, type JiraView, type LogLine, type NotifyChannelsView, type OfficeUpdateView, type OpsView, type PhoneMessage, type PongRow, type PrPreviewView, type QaView, type RepoView, type ServerEvent, type SwarmSettings, type TickerItem, type UsageView, type VisitorView, type VoiceCacheView, type WorldSnapshot } from '../../shared/types';
+import { blockers, issueRef } from '../../shared/issues';
 import { latestListed } from '../../shared/watch';
 import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS, EMPTY_WEATHER_VIEW, type WeatherView } from '../../shared/outside';
 import { DEFAULT_NOTIFY } from '../../shared/notify';
@@ -81,7 +81,7 @@ export type Held =
   /** A coffee mug: sips of coffee left, 0 (empty) to 3 (full). */
   | { kind: 'mug'; id: string; sips: number }
   /** A sticky peeled off the whiteboard (boardHands.ts): an issue to build, or a PR to test, for a free agent's desk. */
-  | { kind: 'sticky'; id: string; repoId: string; key: string; number: number; pr: boolean }
+  | { kind: 'sticky'; id: string; repoId: string; key: string; number: number; pr: boolean; ref?: string }
   /** A sausage in a bun off the roof's grill: bites left, eaten like coffee is sipped. */
   | { kind: 'sausage'; id: string; bites: number; charred: boolean }
   /** Something from the kitchenette fridge (fridge.ts): sips or bites left, had like coffee or a sausage. */
@@ -127,6 +127,7 @@ interface State {
   doctor: DoctorFinding[]; // the office doctor's findings (server/watchdog.ts)
   voiceKeySet: boolean; // an ElevenLabs key is saved on the server
   voiceKeyHint: string; // its last 4 characters
+  jira: JiraView; // the office's Jira account (Settings → Jira); the token stays on the server
   voiceCache: VoiceCacheView; // the voice's saved clips: Settings → Voice, and which messages the phone's ▶ replays
   progress: ProgressView; // coins, decorations and achievements (#210)
   voiceSpeaking: number | null; // the phone message being read aloud in this tab (ui/voiceMessages.ts)
@@ -255,6 +256,7 @@ export const useStore = create<State>((set, get) => ({
   doctor: [],
   voiceKeySet: false,
   voiceKeyHint: '',
+  jira: { configured: false, baseUrl: '', email: '' },
   voiceCache: { clips: 0, bytes: 0, saved: [] },
   progress: { floors: {}, achievements: [], coffees: 0, merges: 0 },
   voiceSpeaking: null,
@@ -327,6 +329,7 @@ export const useStore = create<State>((set, get) => ({
           clis: d.clis ?? [],
           voiceKeySet: d.voiceKeySet ?? false,
           voiceKeyHint: d.voiceKeyHint ?? '',
+          jira: d.jira ?? { configured: false, baseUrl: '', email: '' },
           voiceCache: d.voiceCache ?? { clips: 0, bytes: 0, saved: [] },
           weather: d.weather ?? EMPTY_WEATHER_VIEW,
           ticker: d.ticker ?? [],
@@ -505,6 +508,9 @@ export const useStore = create<State>((set, get) => ({
       case 'voiceKey':
         set({ voiceKeySet: ev.voiceKeySet, voiceKeyHint: ev.voiceKeyHint });
         break;
+      case 'jira':
+        set({ jira: ev.jira });
+        break;
       case 'voiceCache':
         set({ voiceCache: ev.voiceCache });
         break;
@@ -637,6 +643,8 @@ export interface KanbanCard {
   note?: string;
   tone?: CardTone;
   prNumber?: number;
+  /** An issue card's name on its floor: #12, or RT-12 on a Jira floor (shared/issues.ts issueRef). */
+  ref?: string;
   qa?: QaView;
   /** The 3D board draws it as an outline: its sticky is off the board, with the agent testing it (StickyNotes.tsx). */
   ghost?: boolean;
@@ -672,6 +680,7 @@ export function kanbanFor(repo: RepoView, agents: Agent[], qaRecords: Record<str
     progress.push({
       key: `a-${a.id}`,
       number: a.issueNumber,
+      ref: issueRef(repo.tracker, a.issueNumber),
       title: a.issueTitle ?? '',
       agent: a,
       note,
@@ -700,10 +709,10 @@ export function kanbanFor(repo: RepoView, agents: Agent[], qaRecords: Record<str
     .map((i) => {
       const waits = blockers(i.body, open);
       const labels = i.labels.slice(0, 2).join(', ');
-      const card = { key: `i-${i.number}`, number: i.number, title: i.title, url: i.url };
+      const card = { key: `i-${i.number}`, number: i.number, ref: issueRef(repo.tracker, i.number), title: i.title, url: i.url };
       // Its PR was closed: it waits for the manager rather than going back to auto-assign.
       if (held.has(i.number)) return { ...card, note: `⏸ PR #${held.get(i.number)} closed · assign by hand`, tone: 'warn' as const };
-      return { ...card, note: (waits.length ? `⏳ after #${waits.join(', #')}` : [paced, labels].filter(Boolean).join(' · ')) || undefined };
+      return { ...card, note: (waits.length ? `⏳ after ${waits.map((n) => issueRef(repo.tracker, n)).join(', ')}` : [paced, labels].filter(Boolean).join(' · ')) || undefined };
     });
 
   const merged: KanbanCard[] = repo.pulls

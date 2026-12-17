@@ -8,12 +8,15 @@ import { ReplayBar } from './ui/TimeLapse';
 import { Overlays } from './ui/Overlays';
 import { StartScreen } from './ui/StartScreen';
 import { Tutorial } from './ui/Tutorial';
+import { TouchControls } from './ui/TouchControls';
+import { useTouch } from './world/touch';
 
 // Photo mode's panel loads the first time it's opened; the HUD and the tutorial hide while it's on.
 const PhotoPanel = lazy(() => import('./photo/PhotoPanel'));
 
 export default function Office() {
   const photo = usePhotoGate((s) => s.active);
+  const touch = useTouch((s) => s.on); // the tour teaches keys and sits where the joystick is
   useEffect(installPhoto, []);
   return (
     <>
@@ -23,11 +26,14 @@ export default function Office() {
           <PhotoPanel />
         </Suspense>
       ) : (
-        <HUD />
+        <>
+          <HUD />
+          <TouchControls />
+        </>
       )}
       <ReplayBar />
       <Overlays />
-      {!photo && <Tutorial />}
+      {!photo && !touch && <Tutorial />}
       <StartScreen />
       {statsEnabled && <StatsReadout />}
     </>

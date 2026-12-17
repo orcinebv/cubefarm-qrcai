@@ -75,6 +75,7 @@ function frameSnapshot(f: JournalFrame): WorldSnapshot {
     clis: s.clis,
     voiceKeySet: s.voiceKeySet,
     voiceKeyHint: s.voiceKeyHint,
+    jira: s.jira,
     voiceCache: s.voiceCache,
     notifyChannels: s.notifyChannels,
     ticker: f.ticker ?? [],

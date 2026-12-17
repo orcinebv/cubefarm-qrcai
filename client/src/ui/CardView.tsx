@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { blockers } from '../../../shared/issues';
+import { blockers, issueRef, trackerName } from '../../../shared/issues';
+import { effectiveLanes, laneTitle } from '../../../shared/lanes';
 import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard } from '../store';
 import { elapsedLabel } from '../qaCard';
 import { bodyExcerpt, cardLabel, canPeel, locateCard } from '../world/whiteboard';
@@ -12,7 +13,6 @@ import { Panel } from './Panel';
 // what it waits for, and for a PR its QA round, QA's latest report and checks, and CI. It reads the office's state as
 // it stands (and follows the card as it moves); nothing here asks the server for more.
 
-const COLUMN: Record<Col, string> = { backlog: '📋 Backlog', progress: '🔨 In progress', qa: '🔍 In QA', ready: '✅ Ready to merge', merged: '🎉 Merged' };
 const QA_ICON = { pass: '✓', fail: '✗', skip: '–' } as const;
 
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -55,6 +55,7 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
   const waiters = issue ? repo.issues.filter((i) => blockers(i.body, open).includes(issue.number)).map((i) => i.number) : [];
   const excerpt = issue ? bodyExcerpt(issue.body) : null;
   const url = card.url ?? pull?.url ?? issue?.url;
+  const ref = (n: number) => issueRef(repo.tracker, n);
 
   return (
     <Panel
@@ -67,10 +68,14 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
       }
     >
       <div className="cardview-tags">
-        <span className="pill">{COLUMN[col]}</span>
+        <span className="pill">{laneTitle(col, effectiveLanes(repo.tracker, repo.jiraStatuses))}</span>
         {card.note && <span className={`pill ${card.tone ? `cardview-${card.tone}` : ''}`}>{card.note}</span>}
-        {waits.length > 0 && <span className="pill cardview-warn">⏳ waits for #{waits.join(', #')}</span>}
-        {waiters.length > 0 && <span className="pill">🔗 #{waiters.join(', #')} wait{waiters.length === 1 ? 's' : ''} for this</span>}
+        {waits.length > 0 && <span className="pill cardview-warn">⏳ waits for {waits.map(ref).join(', ')}</span>}
+        {waiters.length > 0 && (
+          <span className="pill">
+            🔗 {waiters.map(ref).join(', ')} wait{waiters.length === 1 ? 's' : ''} for this
+          </span>
+        )}
         {issue?.labels.map((l) => (
           <span key={l} className="pill cardview-label">
             {l}
@@ -82,7 +87,7 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
 
       {pull && issue && (
         <h4 className="cardview-h">
-          Closes #{issue.number}: {issue.title}
+          Closes {ref(issue.number)}: {issue.title}
         </h4>
       )}
       {excerpt?.text ? (
@@ -99,7 +104,7 @@ export function CardView({ repoId, cardKey, number, pr }: { repoId: string; card
       <div className="cardview-foot">
         {url && (
           <a href={url} target="_blank" rel="noreferrer">
-            Open {cardLabel(card)} on GitHub ↗
+            Open {cardLabel(card)} on {card.prNumber ? 'GitHub' : trackerName(repo.tracker)} ↗
           </a>
         )}
         {card.qa?.commentUrl && (
